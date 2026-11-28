@@ -671,7 +671,9 @@
     $msgs.scrollTop = $msgs.scrollHeight;
     const recibir = (m) => { document.getElementById('chat-vacio')?.remove(); pintarMensaje(m); };
 
-    state.channel = sb.channel(`grupo-${id}`)
+    // Nombre único: al recargar la vista no se reutiliza un canal ya suscrito
+    limpiarCanal();
+    state.channel = sb.channel(`grupo-${id}-${Date.now()}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `group_id=eq.${id}` },
         (payload) => recibir(payload.new))
       .subscribe();
