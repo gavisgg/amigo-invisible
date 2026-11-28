@@ -1,0 +1,10 @@
+# Secretos: NUNCA subir
+.env
+*.key
+clave_maestra.txt
+amigo_invisible_admin/
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+.vscode/

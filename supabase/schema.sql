@@ -1,0 +1,443 @@
+-- =====================================================================
+--  AMIGO INVISIBLE – Esquema de base de datos para Supabase
+--  Cómo usarlo: Supabase → SQL Editor → New query → pegar TODO → Run
+--  Se puede volver a ejecutar sin romper nada (es idempotente).
+-- =====================================================================
+
+create extension if not exists pgcrypto with schema extensions;
+
+-- ---------------------------------------------------------------------
+-- 1. TABLAS
+-- ---------------------------------------------------------------------
+
+-- Perfil público de cada usuario (1 a 1 con auth.users)
+create table if not exists public.profiles (
+  id          uuid primary key references auth.users(id) on delete cascade,
+  username    text not null unique check (username ~ '^[a-z0-9_.-]{3,20}$'),
+  nombre      text not null check (char_length(nombre) between 1 and 60),
+  is_admin    boolean not null default false,
+  created_at  timestamptz not null default now()
+);
+
+-- Contactos (unidireccional: owner tiene agregado a contact)
+create table if not exists public.contacts (
+  owner_id    uuid not null references public.profiles(id) on delete cascade,
+  contact_id  uuid not null references public.profiles(id) on delete cascade,
+  created_at  timestamptz not null default now(),
+  primary key (owner_id, contact_id),
+  check (owner_id <> contact_id)
+);
+
+-- Grupos de amigo invisible
+create table if not exists public.groups (
+  id             uuid primary key default gen_random_uuid(),
+  nombre         text not null check (char_length(nombre) between 1 and 80),
+  descripcion    text not null default '' check (char_length(descripcion) <= 2000),
+  limite_dinero  numeric(10,2) not null check (limite_dinero > 0),
+  fecha          date not null,
+  created_by     uuid references public.profiles(id) on delete set null,
+  created_at     timestamptz not null default now()
+);
+
+-- Participantes de cada grupo
+create table if not exists public.group_members (
+  group_id   uuid not null references public.groups(id) on delete cascade,
+  user_id    uuid not null references public.profiles(id) on delete cascade,
+  joined_at  timestamptz not null default now(),
+  primary key (group_id, user_id)
+);
+create index if not exists group_members_user_idx on public.group_members(user_id);
+
+-- Resultado del sorteo: giver regala a receiver
+create table if not exists public.assignments (
+  group_id     uuid not null references public.groups(id) on delete cascade,
+  giver_id     uuid not null references public.profiles(id) on delete cascade,
+  receiver_id  uuid not null references public.profiles(id) on delete cascade,
+  primary key (group_id, giver_id),
+  unique (group_id, receiver_id),
+  check (giver_id <> receiver_id)
+);
+
+-- Chat de cada grupo
+create table if not exists public.messages (
+  id          bigint generated always as identity primary key,
+  group_id    uuid not null references public.groups(id) on delete cascade,
+  user_id     uuid references public.profiles(id) on delete set null,
+  contenido   text not null check (char_length(contenido) between 1 and 2000),
+  created_at  timestamptz not null default now()
+);
+create index if not exists messages_group_idx on public.messages(group_id, created_at);
+
+-- Clave maestra para validar los ficheros de admin (NADIE puede leerla desde la web)
+create table if not exists public.admin_secret (
+  id      int primary key check (id = 1),
+  secret  text not null
+);
+
+-- Ficheros de admin ya usados (cada fichero es de un solo uso)
+create table if not exists public.admin_tokens_usados (
+  token_id  text primary key,
+  user_id   uuid references public.profiles(id) on delete set null,
+  used_at   timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------
+-- 2. CREAR PERFIL AUTOMÁTICAMENTE AL REGISTRARSE
+-- ---------------------------------------------------------------------
+create or replace function public.handle_new_user()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.profiles (id, username, nombre)
+  values (
+    new.id,
+    lower(new.raw_user_meta_data->>'username'),
+    coalesce(nullif(trim(new.raw_user_meta_data->>'nombre'), ''), new.raw_user_meta_data->>'username')
+  );
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ---------------------------------------------------------------------
+-- 3. FUNCIONES AUXILIARES (usadas por las reglas de seguridad)
+-- ---------------------------------------------------------------------
+create or replace function public.es_admin()
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce((select is_admin from public.profiles where id = auth.uid()), false);
+$$;
+
+create or replace function public.es_miembro(gid uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.group_members where group_id = gid and user_id = auth.uid());
+$$;
+
+create or replace function public.comparte_grupo(uid uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.group_members a
+    join public.group_members b on a.group_id = b.group_id
+    where a.user_id = auth.uid() and b.user_id = uid
+  );
+$$;
+
+create or replace function public.es_contacto(uid uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.contacts where owner_id = auth.uid() and contact_id = uid);
+$$;
+
+-- ---------------------------------------------------------------------
+-- 4. SEGURIDAD: ROW LEVEL SECURITY
+-- ---------------------------------------------------------------------
+alter table public.profiles            enable row level security;
+alter table public.contacts            enable row level security;
+alter table public.groups              enable row level security;
+alter table public.group_members       enable row level security;
+alter table public.assignments         enable row level security;
+alter table public.messages            enable row level security;
+alter table public.admin_secret        enable row level security;
+alter table public.admin_tokens_usados enable row level security;
+
+-- Permisos de tabla: se quitan todos y se dan solo los necesarios
+revoke all on public.profiles, public.contacts, public.groups, public.group_members,
+              public.assignments, public.messages, public.admin_secret,
+              public.admin_tokens_usados
+  from anon, authenticated;
+
+grant select                 on public.profiles      to authenticated;
+grant update (nombre)        on public.profiles      to authenticated;  -- solo el nombre, nunca is_admin
+grant select, insert, delete on public.contacts      to authenticated;
+grant select                 on public.groups        to authenticated;
+grant select                 on public.group_members to authenticated;
+grant select                 on public.assignments   to authenticated;
+grant select, insert         on public.messages      to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+-- admin_secret y admin_tokens_usados: sin permisos para nadie de la web
+
+-- PROFILES: te ves a ti, a tus contactos, a quien comparte grupo contigo; el admin ve a todos
+drop policy if exists profiles_select on public.profiles;
+create policy profiles_select on public.profiles for select to authenticated
+  using (id = auth.uid() or public.es_admin() or public.comparte_grupo(id) or public.es_contacto(id));
+
+drop policy if exists profiles_update on public.profiles;
+create policy profiles_update on public.profiles for update to authenticated
+  using (id = auth.uid()) with check (id = auth.uid());
+
+-- CONTACTS: solo los tuyos; solo puedes agregar a gente con la que compartes grupo
+drop policy if exists contacts_select on public.contacts;
+create policy contacts_select on public.contacts for select to authenticated
+  using (owner_id = auth.uid());
+
+drop policy if exists contacts_insert on public.contacts;
+create policy contacts_insert on public.contacts for insert to authenticated
+  with check (owner_id = auth.uid() and contact_id <> auth.uid()
+              and (public.comparte_grupo(contact_id) or public.es_admin()));
+
+drop policy if exists contacts_delete on public.contacts;
+create policy contacts_delete on public.contacts for delete to authenticated
+  using (owner_id = auth.uid());
+
+-- GROUPS / GROUP_MEMBERS: los miembros del grupo y el admin
+drop policy if exists groups_select on public.groups;
+create policy groups_select on public.groups for select to authenticated
+  using (public.es_miembro(id) or public.es_admin());
+
+drop policy if exists group_members_select on public.group_members;
+create policy group_members_select on public.group_members for select to authenticated
+  using (public.es_miembro(group_id) or public.es_admin());
+
+-- ASSIGNMENTS: CADA UNO SOLO VE A QUIÉN LE REGALA ÉL; el admin ve la tabla completa
+drop policy if exists assignments_select on public.assignments;
+create policy assignments_select on public.assignments for select to authenticated
+  using (giver_id = auth.uid() or public.es_admin());
+
+-- MESSAGES: leer y escribir solo en tus grupos (el admin puede leer todos)
+drop policy if exists messages_select on public.messages;
+create policy messages_select on public.messages for select to authenticated
+  using (public.es_miembro(group_id) or public.es_admin());
+
+drop policy if exists messages_insert on public.messages;
+create policy messages_insert on public.messages for insert to authenticated
+  with check (user_id = auth.uid() and public.es_miembro(group_id));
+
+-- ---------------------------------------------------------------------
+-- 5. SORTEO (se ejecuta en el servidor: nadie ve el resultado al crearlo)
+-- ---------------------------------------------------------------------
+-- Baraja a los participantes y forma un único círculo: cada uno regala al siguiente.
+-- Así nadie se regala a sí mismo y no hay "parejas cerradas".
+create or replace function public._sortear(gid uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  ids uuid[];
+  n   int;
+begin
+  delete from public.assignments where group_id = gid;
+  select array_agg(user_id order by random()) into ids
+    from public.group_members where group_id = gid;
+  n := coalesce(array_length(ids, 1), 0);
+  if n < 3 then
+    return;  -- con menos de 3 personas no hay sorteo
+  end if;
+  for i in 1..n loop
+    insert into public.assignments (group_id, giver_id, receiver_id)
+    values (gid, ids[i], ids[(i % n) + 1]);
+  end loop;
+end $$;
+
+-- Crear grupo + sorteo. Usuarios normales: solo con sus contactos (y ellos dentro).
+-- Admin: con cualquier usuario y puede elegir si participa.
+create or replace function public.crear_grupo(
+  p_nombre text, p_descripcion text, p_limite numeric, p_fecha date,
+  p_miembros uuid[], p_incluirme boolean default true
+) returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  uid      uuid := auth.uid();
+  admin    boolean := public.es_admin();
+  miembros uuid[];
+  gid      uuid;
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+  if coalesce(trim(p_nombre), '') = '' then raise exception 'El grupo necesita un nombre'; end if;
+  if p_limite is null or p_limite <= 0 then raise exception 'El límite de dinero debe ser mayor que 0'; end if;
+  if p_fecha is null then raise exception 'Indica la fecha del amigo invisible'; end if;
+  if p_fecha < current_date then raise exception 'La fecha no puede estar en el pasado'; end if;
+
+  miembros := array(select distinct x from unnest(coalesce(p_miembros, '{}'::uuid[])) x
+                    where x is not null and x <> uid);
+
+  if admin then
+    if exists (select 1 from unnest(miembros) x
+               where not exists (select 1 from public.profiles p where p.id = x)) then
+      raise exception 'Algún usuario seleccionado no existe';
+    end if;
+  else
+    p_incluirme := true;
+    if exists (select 1 from unnest(miembros) x
+               where not exists (select 1 from public.contacts c
+                                 where c.owner_id = uid and c.contact_id = x)) then
+      raise exception 'Solo puedes añadir a personas de tus contactos';
+    end if;
+  end if;
+
+  if p_incluirme then miembros := miembros || uid; end if;
+  if coalesce(array_length(miembros, 1), 0) < 3 then
+    raise exception 'Hacen falta al menos 3 participantes';
+  end if;
+
+  insert into public.groups (nombre, descripcion, limite_dinero, fecha, created_by)
+  values (trim(p_nombre), coalesce(trim(p_descripcion), ''), p_limite, p_fecha, uid)
+  returning id into gid;
+
+  insert into public.group_members (group_id, user_id)
+  select gid, x from unnest(miembros) x;
+
+  perform public._sortear(gid);
+  return gid;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 6. FUNCIONES DE SUPER ADMIN
+-- ---------------------------------------------------------------------
+create or replace function public._exigir_admin()
+returns void language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.es_admin() then
+    raise exception 'Solo el super admin puede hacer esto';
+  end if;
+end $$;
+
+create or replace function public.admin_repetir_sorteo(gid uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform public._exigir_admin();
+  if (select count(*) from public.group_members where group_id = gid) < 3 then
+    raise exception 'Hacen falta al menos 3 participantes para sortear';
+  end if;
+  perform public._sortear(gid);
+end $$;
+
+create or replace function public.admin_add_member(gid uuid, uid uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform public._exigir_admin();
+  insert into public.group_members (group_id, user_id) values (gid, uid)
+  on conflict do nothing;
+  perform public._sortear(gid);
+end $$;
+
+create or replace function public.admin_remove_member(gid uuid, uid uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform public._exigir_admin();
+  delete from public.group_members where group_id = gid and user_id = uid;
+  perform public._sortear(gid);  -- si quedan menos de 3, el grupo se queda sin sorteo
+end $$;
+
+create or replace function public.admin_eliminar_grupo(gid uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform public._exigir_admin();
+  delete from public.groups where id = gid;
+end $$;
+
+create or replace function public.admin_eliminar_usuario(uid uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  grupos uuid[];
+  g      uuid;
+begin
+  perform public._exigir_admin();
+  if uid = auth.uid() then raise exception 'No puedes eliminarte a ti mismo'; end if;
+  select array_agg(group_id) into grupos from public.group_members where user_id = uid;
+  delete from auth.users where id = uid;  -- borra en cascada perfil, membresías, sorteos...
+  foreach g in array coalesce(grupos, '{}'::uuid[]) loop
+    perform public._sortear(g);  -- se repite el sorteo de los grupos afectados
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 7. REGISTRO: USERNAME LIBRE Y FICHERO DE SUPER ADMIN
+-- ---------------------------------------------------------------------
+create or replace function public.username_disponible(p_username text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select not exists (select 1 from public.profiles where username = lower(trim(p_username)));
+$$;
+
+-- Valida un fichero admin.key (base64 de un JSON firmado con HMAC-SHA256).
+-- Devuelve el id del fichero si es válido; si no, lanza un error.
+create or replace function public._validar_token_admin(p_token text, p_username text)
+returns text language plpgsql stable security definer set search_path = '' as $$
+declare
+  j       jsonb;
+  secreto text;
+  firma   text;
+begin
+  select secret into secreto from public.admin_secret where id = 1;
+  if secreto is null then
+    raise exception 'El sistema de super admin no está inicializado';
+  end if;
+
+  begin
+    j := convert_from(decode(regexp_replace(coalesce(p_token, ''), '\s', '', 'g'), 'base64'), 'UTF8')::jsonb;
+  exception when others then
+    raise exception 'Fichero de admin no válido';
+  end;
+
+  if j->>'v' is null or j->>'username' is null or j->>'exp' is null
+     or j->>'id' is null or j->>'sig' is null then
+    raise exception 'Fichero de admin no válido';
+  end if;
+
+  firma := encode(extensions.hmac(
+             (j->>'v') || '|' || (j->>'username') || '|' || (j->>'exp') || '|' || (j->>'id'),
+             secreto, 'sha256'), 'hex');
+  if firma <> (j->>'sig') then
+    raise exception 'Fichero de admin no válido';
+  end if;
+  if lower(j->>'username') <> lower(trim(p_username)) then
+    raise exception 'Este fichero de admin es para otro username';
+  end if;
+  if (j->>'exp')::bigint < extract(epoch from now()) then
+    raise exception 'El fichero de admin ha caducado';
+  end if;
+  if exists (select 1 from public.admin_tokens_usados where token_id = j->>'id') then
+    raise exception 'Este fichero de admin ya se ha usado';
+  end if;
+  return j->>'id';
+end $$;
+
+-- Comprobación previa (antes de crear la cuenta). No consume el fichero.
+create or replace function public.verificar_token_admin(p_token text, p_username text)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform public._validar_token_admin(p_token, p_username);
+  return true;
+end $$;
+
+-- Convierte al usuario actual en super admin si el fichero es válido. Consume el fichero.
+create or replace function public.reclamar_admin(p_token text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  uid  uuid := auth.uid();
+  usr  text;
+  tid  text;
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+  select username into usr from public.profiles where id = uid;
+  tid := public._validar_token_admin(p_token, usr);
+  insert into public.admin_tokens_usados (token_id, user_id) values (tid, uid);
+  update public.profiles set is_admin = true where id = uid;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 8. PERMISOS DE EJECUCIÓN DE FUNCIONES
+-- ---------------------------------------------------------------------
+revoke execute on all functions in schema public from public, anon, authenticated;
+
+grant execute on function public.es_admin()                    to authenticated;
+grant execute on function public.es_miembro(uuid)              to authenticated;
+grant execute on function public.comparte_grupo(uuid)          to authenticated;
+grant execute on function public.es_contacto(uuid)             to authenticated;
+grant execute on function public.crear_grupo(text, text, numeric, date, uuid[], boolean) to authenticated;
+grant execute on function public.admin_repetir_sorteo(uuid)    to authenticated;
+grant execute on function public.admin_add_member(uuid, uuid)  to authenticated;
+grant execute on function public.admin_remove_member(uuid, uuid) to authenticated;
+grant execute on function public.admin_eliminar_grupo(uuid)    to authenticated;
+grant execute on function public.admin_eliminar_usuario(uuid)  to authenticated;
+grant execute on function public.reclamar_admin(text)          to authenticated;
+grant execute on function public.username_disponible(text)     to anon, authenticated;
+grant execute on function public.verificar_token_admin(text, text) to anon, authenticated;
+-- _sortear, _exigir_admin, _validar_token_admin y handle_new_user: internas, sin acceso desde la web
+
+-- ---------------------------------------------------------------------
+-- 9. CHAT EN TIEMPO REAL
+-- ---------------------------------------------------------------------
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'messages') then
+    alter publication supabase_realtime add table public.messages;
+  end if;
+end $$;

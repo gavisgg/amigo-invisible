@@ -1,0 +1,815 @@
+/* Amigo Invisible – lógica de la web (sin frameworks). Textos en i18n.js */
+(() => {
+  'use strict';
+
+  const cfg = window.APP_CONFIG;
+  const I18N = window.I18N;
+  const t = I18N.t;
+  const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
+
+  const $app = document.getElementById('app');
+  const $topbar = document.getElementById('topbar');
+  const $modalRoot = document.getElementById('modal-root');
+  const $toast = document.getElementById('toast');
+
+  const state = { session: null, me: null, channel: null };
+  const USERNAME_RE = /^[a-z0-9_.-]{3,20}$/;
+
+  // ------------------------------------------------------------------
+  // Utilidades
+  // ------------------------------------------------------------------
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const emailDe = (username) => `${username.toLowerCase()}@${cfg.EMAIL_DOMAIN}`;
+  const hoy = () => {
+    const d = new Date();
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 10);
+  };
+  const diasHasta = (fecha) => Math.round((new Date(fecha + 'T00:00:00') - new Date(hoy() + 'T00:00:00')) / 86400000);
+  const fmtFecha = (d) => new Date(d + 'T00:00:00').toLocaleDateString(I18N.locale, { day: 'numeric', month: 'long', year: 'numeric' });
+  const fmtDinero = (n) => Number(n).toLocaleString(I18N.locale, { style: 'currency', currency: 'EUR' });
+  const fmtHora = (ts) => new Date(ts).toLocaleString(I18N.locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const fmtDia = (ts) => new Date(ts).toLocaleDateString(I18N.locale);
+  const porNombre = (a, b) => a.nombre.localeCompare(b.nombre, I18N.locale);
+  const setTitle = (s) => { document.title = s ? `${s} · ${t('app.title')}` : t('app.title'); };
+
+  const COLORES = ['#b8322a', '#1f7a57', '#2f5d9e', '#8a4fb0', '#c27a13', '#13808a', '#a33e72', '#5a6b2a'];
+  function avatar(p) {
+    const s = (p && p.username) || '?';
+    let h = 0;
+    for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const ini = ((p && p.nombre) || s).trim().charAt(0).toUpperCase();
+    return `<span class="avatar" style="background:${COLORES[h % COLORES.length]}">${esc(ini)}</span>`;
+  }
+
+  function estadoFecha(fecha) {
+    const d = diasHasta(fecha);
+    if (d > 1) return `<span class="pill">${t('date.days', { n: d })}</span>`;
+    if (d === 1) return `<span class="pill">${t('date.tomorrow')}</span>`;
+    if (d === 0) return `<span class="pill today">${t('date.today')}</span>`;
+    return `<span class="pill past">${t('date.past')}</span>`;
+  }
+
+  let toastTimer;
+  function toast(msg, tipo = 'ok') {
+    $toast.textContent = msg;
+    $toast.className = 'toast' + (tipo === 'error' ? ' error' : '');
+    $toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $toast.hidden = true; }, 4000);
+  }
+
+  function errMsg(e) {
+    const m = (e && (e.message || e.error_description || e.msg)) || String(e);
+    const traducido = I18N.server(m);
+    if (traducido) return traducido;
+    if (/Invalid login credentials/i.test(m)) return t('err.badLogin');
+    if (/already registered|already exists/i.test(m)) return t('err.usernameTaken');
+    if (/Password should|weak.?password/i.test(m)) return t('err.weakPass');
+    if (/Database error saving new user/i.test(m)) return t('err.dbUser');
+    if (/email.*invalid|invalid.*email/i.test(m)) return t('err.email');
+    if (/rate limit|too many/i.test(m)) return t('err.rate');
+    if (/Failed to fetch|NetworkError/i.test(m)) return t('err.network');
+    return m;
+  }
+
+  function setBusy(btn, busy, texto = t('common.wait')) {
+    if (!btn) return;
+    if (busy) { btn.dataset.txt = btn.textContent; btn.textContent = texto; btn.disabled = true; }
+    else { btn.textContent = btn.dataset.txt || btn.textContent; btn.disabled = false; }
+  }
+
+  function showFormError(form, msg) {
+    const el = form.querySelector('.form-error');
+    el.textContent = msg;
+    el.hidden = !msg;
+  }
+
+  const loading = () => `<div class="loading">${t('common.loading')}</div>`;
+  function pantallaError(e) {
+    $app.innerHTML = `<div class="card"><h2>${t('common.errorTitle')}</h2><p class="muted">${esc(errMsg(e))}</p>
+      <a href="#/" class="btn btn-secondary">${t('common.backHome')}</a></div>`;
+  }
+
+  // ------------------------------------------------------------------
+  // Selector de idioma
+  // ------------------------------------------------------------------
+  function selectorIdioma() {
+    const opts = Object.entries(I18N.LANGS).map(([code, l]) =>
+      `<option value="${code}" ${code === I18N.lang ? 'selected' : ''}>${l.flag} ${l.label}</option>`).join('');
+    return `<select class="lang-select" aria-label="${t('lang.label')}" title="${t('lang.label')}">${opts}</select>`;
+  }
+
+  // Al cambiar el idioma se vuelve a pintar la vista actual
+  document.addEventListener('change', (e) => {
+    if (!e.target.classList || !e.target.classList.contains('lang-select')) return;
+    I18N.setLang(e.target.value);
+    route();
+  });
+
+  // ------------------------------------------------------------------
+  // Modal
+  // ------------------------------------------------------------------
+  function openModal(html) {
+    $modalRoot.innerHTML = `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+    const backdrop = $modalRoot.firstElementChild;
+    backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) closeModal(); });
+    backdrop.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeModal));
+    return backdrop.querySelector('.modal');
+  }
+  function closeModal() { $modalRoot.innerHTML = ''; }
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+
+  // ------------------------------------------------------------------
+  // Sesión y navegación
+  // ------------------------------------------------------------------
+  async function cargarPerfil() {
+    const { data, error } = await sb.from('profiles').select('*').eq('id', state.session.user.id).maybeSingle();
+    if (error) throw error;
+    if (!data) { // usuario borrado o sin perfil
+      await sb.auth.signOut();
+      state.session = null; state.me = null;
+      throw new Error(t('err.accountGone'));
+    }
+    state.me = data;
+  }
+
+  function renderTopbar() {
+    if (!state.me) { $topbar.hidden = true; $topbar.innerHTML = ''; return; }
+    const h = location.hash || '#/';
+    const me = state.me;
+    $topbar.hidden = false;
+    $topbar.innerHTML = `<div class="topbar-inner">
+      <a class="brand" href="#/">🎁 ${t('app.title')}</a>
+      <nav class="nav">
+        <a href="#/" class="${!h.startsWith('#/admin') ? 'active' : ''}">${t('nav.myGroups')}</a>
+        ${me.is_admin ? `<a href="#/admin" class="${h.startsWith('#/admin') ? 'active' : ''}">${t('nav.admin')}</a>` : ''}
+        <span class="who">${esc(me.nombre)} · @${esc(me.username)}${me.is_admin ? ' <span class="pill admin">admin</span>' : ''}</span>
+        ${selectorIdioma()}
+        <button class="btn-secondary btn-sm" id="btn-logout">${t('nav.logout')}</button>
+      </nav></div>`;
+    $topbar.querySelector('#btn-logout').addEventListener('click', async () => {
+      await sb.auth.signOut();
+      state.session = null; state.me = null;
+      navegar('#/login');
+    });
+  }
+
+  // Cambia de vista; si ya estamos en esa ruta, vuelve a pintarla
+  function navegar(hash) {
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+
+  function limpiarCanal() {
+    if (state.channel) { sb.removeChannel(state.channel); state.channel = null; }
+  }
+
+  async function route() {
+    limpiarCanal();
+    closeModal();
+    const h = location.hash.slice(1) || '/';
+    try {
+      if (!state.session) {
+        renderTopbar();
+        return h === '/registro' ? viewRegistro() : viewLogin();
+      }
+      if (!state.me) await cargarPerfil();
+      renderTopbar();
+      if (h === '/login' || h === '/registro') { location.hash = '#/'; return; }
+      if (h.startsWith('/grupo/')) return await viewGrupo(h.split('/')[2]);
+      if (h === '/admin') {
+        if (!state.me.is_admin) { location.hash = '#/'; return; }
+        return await viewAdmin();
+      }
+      return await viewDashboard();
+    } catch (e) {
+      console.error(e);
+      if (!state.session) { renderTopbar(); viewLogin(errMsg(e)); return; }
+      pantallaError(e);
+    }
+  }
+
+  window.addEventListener('hashchange', () => { window.scrollTo(0, 0); route(); });
+
+  sb.auth.onAuthStateChange((event, session) => {
+    // No hacer llamadas a Supabase aquí dentro (recomendación de supabase-js)
+    if (event === 'SIGNED_OUT') { state.session = null; state.me = null; }
+    else if (session) { state.session = session; }
+  });
+
+  // ------------------------------------------------------------------
+  // Login / Registro
+  // ------------------------------------------------------------------
+  function authShell(tab, inner) {
+    $app.innerHTML = `<section class="auth">
+      <div class="auth-lang">${selectorIdioma()}</div>
+      <div class="auth-hero"><div class="logo">🎁</div><h1>${t('app.title')}</h1>
+        <p class="muted">${t('app.tagline')}</p></div>
+      <div class="card">
+        <div class="tabs">
+          <a href="#/login" class="tab ${tab === 'login' ? 'active' : ''}">${t('auth.login')}</a>
+          <a href="#/registro" class="tab ${tab === 'registro' ? 'active' : ''}">${t('auth.register')}</a>
+        </div>
+        ${inner}
+      </div></section>`;
+  }
+
+  function viewLogin(mensaje = '') {
+    setTitle(t('auth.login'));
+    authShell('login', `<form id="f-login" novalidate>
+      <label for="l-user">${t('auth.username')}</label>
+      <input id="l-user" name="username" type="text" autocomplete="username" autocapitalize="none" required>
+      <label for="l-pass">${t('auth.password')}</label>
+      <input id="l-pass" name="password" type="password" autocomplete="current-password" required>
+      <p class="form-error" ${mensaje ? '' : 'hidden'}>${esc(mensaje)}</p>
+      <button class="btn-primary btn-block" style="margin-top:1.25rem">${t('auth.enter')}</button>
+    </form>`);
+
+    const f = document.getElementById('f-login');
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = f.username.value.trim().toLowerCase();
+      const password = f.password.value;
+      if (!username || !password) return showFormError(f, t('auth.fillLogin'));
+      const btn = f.querySelector('button');
+      setBusy(btn, true, t('auth.entering'));
+      showFormError(f, '');
+      const { data, error } = await sb.auth.signInWithPassword({ email: emailDe(username), password });
+      setBusy(btn, false);
+      if (error) return showFormError(f, errMsg(error));
+      state.session = data.session;
+      state.me = null;
+      navegar('#/');
+    });
+  }
+
+  function viewRegistro() {
+    setTitle(t('auth.register'));
+    authShell('registro', `<form id="f-reg" novalidate>
+      <div class="segmented">
+        <label><input type="radio" name="modo" value="normal" checked> ${t('auth.modeUser')}</label>
+        <label><input type="radio" name="modo" value="admin"> ${t('auth.modeAdmin')}</label>
+      </div>
+      <label for="r-nombre">${t('auth.name')}</label>
+      <input id="r-nombre" name="nombre" type="text" maxlength="60" autocomplete="name" required>
+      <label for="r-user">${t('auth.username')}</label>
+      <input id="r-user" name="username" type="text" maxlength="20" autocomplete="username" autocapitalize="none" required>
+      <div class="help">${t('auth.usernameHelp')}</div>
+      <label for="r-pass">${t('auth.password')}</label>
+      <input id="r-pass" name="password" type="password" autocomplete="new-password" required>
+      <div class="help">${t('auth.passwordHelp')}</div>
+      <label for="r-pass2">${t('auth.password2')}</label>
+      <input id="r-pass2" name="password2" type="password" autocomplete="new-password" required>
+      <div id="admin-file" hidden>
+        <label for="r-file">${t('auth.adminFile')}</label>
+        <div class="file-box">
+          <input id="r-file" name="fichero" type="file" accept=".key,text/plain">
+          <div class="help">${t('auth.adminFileHelp')}</div>
+        </div>
+      </div>
+      <p class="form-error" hidden></p>
+      <button class="btn-primary btn-block" style="margin-top:1.25rem">${t('auth.createAccount')}</button>
+    </form>`);
+
+    const f = document.getElementById('f-reg');
+    const boxAdmin = document.getElementById('admin-file');
+    f.querySelectorAll('input[name=modo]').forEach((r) =>
+      r.addEventListener('change', () => { boxAdmin.hidden = f.modo.value !== 'admin'; }));
+    f.username.addEventListener('input', () => { f.username.value = f.username.value.toLowerCase(); });
+
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showFormError(f, '');
+      const esAdmin = f.modo.value === 'admin';
+      const nombre = f.nombre.value.trim();
+      const username = f.username.value.trim().toLowerCase();
+      const password = f.password.value;
+
+      if (!nombre) return showFormError(f, t('auth.errName'));
+      if (!USERNAME_RE.test(username)) return showFormError(f, t('auth.errUsername'));
+      if (password.length < 8) return showFormError(f, t('auth.errPassLen'));
+      if (password !== f.password2.value) return showFormError(f, t('auth.errPassMatch'));
+
+      let token = null;
+      if (esAdmin) {
+        const file = f.fichero.files[0];
+        if (!file) return showFormError(f, t('auth.errNoFile'));
+        if (file.size > 10000) return showFormError(f, t('auth.errBadFile'));
+        token = (await file.text()).trim();
+      }
+
+      const btn = f.querySelector('button');
+      setBusy(btn, true, t('auth.creating'));
+      try {
+        const disp = await sb.rpc('username_disponible', { p_username: username });
+        if (disp.error) throw disp.error;
+        if (!disp.data) throw new Error(t('err.usernameTaken'));
+
+        if (esAdmin) {
+          const v = await sb.rpc('verificar_token_admin', { p_token: token, p_username: username });
+          if (v.error) throw v.error;
+        }
+
+        const { data, error } = await sb.auth.signUp({
+          email: emailDe(username), password,
+          options: { data: { username, nombre } },
+        });
+        if (error) throw error;
+        if (!data.session) throw new Error(t('auth.confirmEmail'));
+        state.session = data.session;
+        state.me = null;
+
+        if (esAdmin) {
+          const r = await sb.rpc('reclamar_admin', { p_token: token });
+          if (r.error) toast(t('auth.adminFailed', { msg: errMsg(r.error) }), 'error');
+          else toast(t('auth.welcomeAdmin'));
+        } else {
+          toast(t('auth.welcome'));
+        }
+        navegar('#/');
+      } catch (err) {
+        showFormError(f, errMsg(err));
+      } finally {
+        setBusy(btn, false);
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Dashboard
+  // ------------------------------------------------------------------
+  async function contarMiembros(ids) {
+    if (!ids.length) return {};
+    const { data, error } = await sb.from('group_members').select('group_id').in('group_id', ids);
+    if (error) throw error;
+    const c = {};
+    data.forEach((r) => { c[r.group_id] = (c[r.group_id] || 0) + 1; });
+    return c;
+  }
+
+  function ordenarGrupos(grupos) {
+    const h = hoy();
+    const futuros = grupos.filter((g) => g.fecha >= h).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const pasados = grupos.filter((g) => g.fecha < h).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    return [...futuros, ...pasados];
+  }
+
+  function tarjetaGrupo(g, n) {
+    return `<a class="group-card" href="#/grupo/${g.id}">
+      <div style="display:flex;justify-content:space-between;gap:.5rem;align-items:start">
+        <h3>${esc(g.nombre)}</h3>${estadoFecha(g.fecha)}
+      </div>
+      <p class="desc">${esc(g.descripcion) || `<i>${t('group.noDesc')}</i>`}</p>
+      <div class="meta"><span>📅 ${fmtFecha(g.fecha)}</span><span>💶 ${fmtDinero(g.limite_dinero)}</span><span>👥 ${n || 0}</span></div>
+    </a>`;
+  }
+
+  async function viewDashboard() {
+    setTitle(t('nav.myGroups'));
+    $app.innerHTML = loading();
+    const me = state.me;
+    const [gRes, mRes, cRes] = await Promise.all([
+      sb.from('groups').select('*'),
+      sb.from('group_members').select('group_id').eq('user_id', me.id),
+      sb.from('contacts').select('contact:profiles!contacts_contact_id_fkey(id, username, nombre)').eq('owner_id', me.id),
+    ]);
+    for (const r of [gRes, mRes, cRes]) if (r.error) throw r.error;
+
+    const mios = new Set(mRes.data.map((r) => r.group_id));
+    const grupos = ordenarGrupos(gRes.data.filter((g) => mios.has(g.id) || g.created_by === me.id));
+    const conteo = await contarMiembros(grupos.map((g) => g.id));
+    const contactos = cRes.data.map((r) => r.contact).filter(Boolean).sort(porNombre);
+
+    $app.innerHTML = `
+      <div class="page-head">
+        <h1>${t('dash.hello', { name: esc(me.nombre) })}</h1>
+        <button class="btn-primary" id="btn-crear">${t('dash.createGroup')}</button>
+      </div>
+      <div class="grid-main">
+        <section>
+          <div class="section-title"><h2>${t('nav.myGroups')}</h2><span class="muted small">${grupos.length}</span></div>
+          ${grupos.length
+            ? `<div class="groups-grid">${grupos.map((g) => tarjetaGrupo(g, conteo[g.id])).join('')}</div>`
+            : `<div class="empty">${t('dash.noGroups')}</div>`}
+        </section>
+        <section class="card">
+          <div class="section-title"><h2>${t('dash.contacts')}</h2><span class="muted small">${contactos.length}</span></div>
+          ${contactos.length
+            ? `<ul class="list">${contactos.map((c) => `<li>${avatar(c)}
+                <div class="grow"><div class="name">${esc(c.nombre)}</div><div class="user-tag">@${esc(c.username)}</div></div>
+                <button class="btn-danger btn-sm" data-quitar="${c.id}" title="${t('dash.removeContactTitle')}">${t('common.remove')}</button></li>`).join('')}</ul>`
+            : `<p class="muted small">${t('dash.noContacts')}</p>`}
+        </section>
+      </div>`;
+
+    document.getElementById('btn-crear').addEventListener('click', () => modalCrearGrupo(contactos));
+    $app.querySelectorAll('[data-quitar]').forEach((b) => b.addEventListener('click', async () => {
+      setBusy(b, true, '…');
+      const { error } = await sb.from('contacts').delete().eq('owner_id', me.id).eq('contact_id', b.dataset.quitar);
+      if (error) { setBusy(b, false); return toast(errMsg(error), 'error'); }
+      toast(t('dash.contactRemoved'));
+      viewDashboard().catch(pantallaError);
+    }));
+  }
+
+  // ------------------------------------------------------------------
+  // Crear grupo (usuario: con sus contactos; admin: con cualquiera)
+  // ------------------------------------------------------------------
+  async function modalCrearGrupo(contactos) {
+    const me = state.me;
+    let candidatos = contactos;
+    if (me.is_admin) {
+      const { data, error } = await sb.from('profiles').select('id, username, nombre').neq('id', me.id);
+      if (error) return toast(errMsg(error), 'error');
+      candidatos = data.sort(porNombre);
+    }
+
+    const sinCandidatos = !candidatos.length;
+    const modal = openModal(`
+      <h2>${t('create.title')}</h2>
+      <p class="muted small">${t('create.intro')}</p>
+      <form id="f-grupo" novalidate>
+        <label for="g-nombre">${t('create.name')}</label>
+        <input id="g-nombre" name="nombre" type="text" maxlength="80" placeholder="${t('create.namePh')}" required>
+        <label for="g-desc">${t('create.desc')}</label>
+        <textarea id="g-desc" name="descripcion" maxlength="2000" placeholder="${t('create.descPh')}"></textarea>
+        <div class="row">
+          <div><label for="g-lim">${t('create.limit')}</label>
+            <input id="g-lim" name="limite" type="number" min="1" step="0.01" placeholder="20" required></div>
+          <div><label for="g-fecha">${t('create.date')}</label>
+            <input id="g-fecha" name="fecha" type="date" min="${hoy()}" required></div>
+        </div>
+        <label>${me.is_admin ? t('create.participantsAll') : t('create.participantsContacts')}</label>
+        ${me.is_admin ? `<label class="check-inline"><input type="checkbox" name="incluirme" checked> ${t('create.includeMe')}</label>` : `<div class="help">${t('create.autoMe')}</div>`}
+        ${sinCandidatos
+          ? `<div class="empty small">${me.is_admin ? t('create.noUsers') : t('create.noContacts')}</div>`
+          : `<input type="search" id="g-buscar" placeholder="${t('common.search')}" style="margin-top:.5rem">
+             <div class="pick-list">${candidatos.map((c) => `<label data-q="${esc((c.nombre + ' ' + c.username).toLowerCase())}">
+               <input type="checkbox" name="miembro" value="${c.id}"> ${avatar(c)}
+               <span><span class="name">${esc(c.nombre)}</span> <span class="user-tag">@${esc(c.username)}</span></span></label>`).join('')}</div>`}
+        <div class="help" id="g-count">${t('create.min')}</div>
+        <p class="form-error" hidden></p>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" data-close>${t('common.cancel')}</button>
+          <button type="submit" class="btn-primary" ${sinCandidatos ? 'disabled' : ''}>${t('create.submit')}</button>
+        </div>
+      </form>`);
+
+    const f = modal.querySelector('#f-grupo');
+    const buscar = modal.querySelector('#g-buscar');
+    const contador = modal.querySelector('#g-count');
+    const total = () => {
+      const sel = f.querySelectorAll('input[name=miembro]:checked').length;
+      const yo = me.is_admin ? (f.incluirme.checked ? 1 : 0) : 1;
+      return sel + yo;
+    };
+    const actualizar = () => { contador.textContent = t('create.count', { n: total() }); };
+    f.addEventListener('change', actualizar);
+    actualizar();
+    if (buscar) buscar.addEventListener('input', () => {
+      const q = buscar.value.trim().toLowerCase();
+      modal.querySelectorAll('.pick-list label').forEach((l) => { l.hidden = q && !l.dataset.q.includes(q); });
+    });
+    f.nombre.focus();
+
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showFormError(f, '');
+      const nombre = f.nombre.value.trim();
+      const limite = parseFloat(f.limite.value);
+      const fecha = f.fecha.value;
+      const miembros = [...f.querySelectorAll('input[name=miembro]:checked')].map((i) => i.value);
+      if (!nombre) return showFormError(f, t('create.errName'));
+      if (!(limite > 0)) return showFormError(f, t('create.errLimit'));
+      if (!fecha) return showFormError(f, t('create.errDate'));
+      if (fecha < hoy()) return showFormError(f, t('srv.pastDate'));
+      if (total() < 3) return showFormError(f, t('srv.min3'));
+
+      const btn = f.querySelector('button[type=submit]');
+      setBusy(btn, true, t('create.drawing'));
+      const { data, error } = await sb.rpc('crear_grupo', {
+        p_nombre: nombre, p_descripcion: f.descripcion.value.trim(), p_limite: limite, p_fecha: fecha,
+        p_miembros: miembros, p_incluirme: me.is_admin ? f.incluirme.checked : true,
+      });
+      setBusy(btn, false);
+      if (error) return showFormError(f, errMsg(error));
+      closeModal();
+      toast(t('create.done'));
+      location.hash = `#/grupo/${data}`;
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Página de grupo
+  // ------------------------------------------------------------------
+  async function viewGrupo(id) {
+    $app.innerHTML = loading();
+    const me = state.me;
+
+    const gRes = await sb.from('groups').select('*').eq('id', id).maybeSingle();
+    if (gRes.error) throw gRes.error;
+    const g = gRes.data;
+    if (!g) {
+      setTitle(t('group.notFound'));
+      $app.innerHTML = `<div class="card"><h2>${t('group.notFound')}</h2><p class="muted">${t('group.notFoundText')}</p><a href="#/">${t('group.back')}</a></div>`;
+      return;
+    }
+    setTitle(g.nombre);
+
+    const peticiones = [
+      sb.from('group_members').select('user_id, profiles(id, username, nombre)').eq('group_id', id),
+      sb.from('assignments').select('giver_id, receiver_id').eq('group_id', id),
+      sb.from('contacts').select('contact_id').eq('owner_id', me.id),
+      sb.from('messages').select('id, user_id, contenido, created_at').eq('group_id', id)
+        .order('created_at', { ascending: false }).limit(200),
+    ];
+    if (me.is_admin) peticiones.push(sb.from('profiles').select('id, username, nombre'));
+    const [mRes, aRes, cRes, msgRes, pRes] = await Promise.all(peticiones);
+    for (const r of [mRes, aRes, cRes, msgRes, pRes]) if (r && r.error) throw r.error;
+
+    const miembros = mRes.data.map((r) => r.profiles).filter(Boolean).sort(porNombre);
+    const perfiles = new Map();
+    (pRes ? pRes.data : []).forEach((p) => perfiles.set(p.id, p));
+    miembros.forEach((p) => perfiles.set(p.id, p));
+    perfiles.set(me.id, me);
+
+    const soyMiembro = miembros.some((m) => m.id === me.id);
+    const miAsignacion = aRes.data.find((a) => a.giver_id === me.id);
+    const destinatario = miAsignacion ? perfiles.get(miAsignacion.receiver_id) : null;
+    const contactos = new Set(cRes.data.map((c) => c.contact_id));
+    const mensajes = msgRes.data.reverse();
+    const creador = g.created_by ? perfiles.get(g.created_by) : null;
+    const nombreDe = (uid) => {
+      if (!uid) return t('user.deleted');
+      const p = perfiles.get(uid);
+      return p ? p.nombre : t('user.former');
+    };
+
+    // --- Bloque superior: a quién te ha tocado ---
+    let reveal;
+    if (destinatario) {
+      reveal = `<div class="reveal">
+        <div><div class="label">${t('group.youGiveTo')}</div>
+          <div class="secret hidden" id="secreto">${esc(destinatario.nombre)} <span style="opacity:.8;font-size:1rem">@${esc(destinatario.username)}</span></div></div>
+        <button class="btn-sm" id="btn-reveal">${t('group.show')}</button></div>`;
+    } else if (soyMiembro) {
+      reveal = `<div class="reveal neutral"><div><b>${t('group.noDraw')}</b>
+        <div class="muted small">${t('srv.min3')}.</div></div></div>`;
+    } else {
+      reveal = `<div class="reveal neutral"><div><b>${t('group.notMember')}</b>
+        <div class="muted small">${t('group.viewingAsAdmin')}</div></div></div>`;
+    }
+
+    // --- Participantes ---
+    const listaMiembros = miembros.map((m) => {
+      let accion = '';
+      if (m.id === me.id) accion = `<span class="pill">${t('common.you')}</span>`;
+      else if (contactos.has(m.id)) accion = `<span class="tag-ok">${t('group.contact')}</span>`;
+      else if (soyMiembro) accion = `<button class="btn-secondary btn-sm" data-agregar="${m.id}">${t('group.addContact')}</button>`;
+      const quitar = me.is_admin ? `<button class="btn-danger btn-sm" data-quitar-miembro="${m.id}" title="${t('group.removeFromGroup')}">${t('common.remove')}</button>` : '';
+      return `<li>${avatar(m)}<div class="grow"><div class="name">${esc(m.nombre)}</div>
+        <div class="user-tag">@${esc(m.username)}</div></div>${accion}${quitar}</li>`;
+    }).join('');
+
+    // --- Panel admin del grupo ---
+    let adminHtml = '';
+    if (me.is_admin) {
+      const filas = aRes.data
+        .map((a) => ({ de: perfiles.get(a.giver_id), a: perfiles.get(a.receiver_id) }))
+        .sort((x, y) => (x.de?.nombre || '').localeCompare(y.de?.nombre || '', I18N.locale));
+      const noMiembros = [...perfiles.values()].filter((p) => !miembros.some((m) => m.id === p.id)).sort(porNombre);
+      adminHtml = `<section class="card admin-card">
+        <h2>${t('gadmin.title')}</h2>
+        <h3 style="margin-top:1rem">${t('gadmin.who')}</h3>
+        ${filas.length ? `<div class="table-wrap"><table><thead><tr><th>${t('gadmin.gives')}</th><th></th><th>${t('gadmin.to')}</th></tr></thead><tbody>
+          ${filas.map((f) => `<tr><td>${esc(f.de?.nombre || '?')} <span class="user-tag">@${esc(f.de?.username || '')}</span></td>
+            <td>→</td><td>${esc(f.a?.nombre || '?')} <span class="user-tag">@${esc(f.a?.username || '')}</span></td></tr>`).join('')}
+          </tbody></table></div>` : `<p class="muted small">${t('gadmin.noDraw')}</p>`}
+        <h3 style="margin-top:1.25rem">${t('gadmin.addPerson')}</h3>
+        ${noMiembros.length ? `<div class="inline-form"><select id="sel-add"><option value="">${t('gadmin.chooseUser')}</option>
+          ${noMiembros.map((p) => `<option value="${p.id}">${esc(p.nombre)} (@${esc(p.username)})</option>`).join('')}</select>
+          <button class="btn-primary btn-sm" id="btn-add">${t('gadmin.addRedraw')}</button></div>`
+          : `<p class="muted small">${t('gadmin.allIn')}</p>`}
+        <div class="admin-actions">
+          <button class="btn-secondary" id="btn-resortear">${t('gadmin.redraw')}</button>
+          <button class="btn-danger" id="btn-borrar-grupo">${t('gadmin.deleteGroup')}</button>
+        </div>
+        <p class="help">${t('gadmin.help')}</p>
+      </section>`;
+    }
+
+    $app.innerHTML = `
+      <p><a href="#/">${t('group.backGroups')}</a></p>
+      ${reveal}
+      <div class="grid-main">
+        <div class="stack">
+          <section class="card">
+            <div style="display:flex;justify-content:space-between;gap:.5rem;align-items:start">
+              <h1 style="font-size:1.5rem">${esc(g.nombre)}</h1>${estadoFecha(g.fecha)}</div>
+            ${creador ? `<div class="muted small">${t('group.createdBy', { name: esc(creador.nombre) })}</div>` : ''}
+            <div class="info-grid">
+              <div><b>${fmtFecha(g.fecha)}</b><span>${t('group.date')}</span></div>
+              <div><b>${fmtDinero(g.limite_dinero)}</b><span>${t('group.limit')}</span></div>
+              <div><b>${miembros.length}</b><span>${t('group.participants')}</span></div>
+            </div>
+            <div class="descripcion">${esc(g.descripcion) || `<span class="muted">${t('group.noDesc')}.</span>`}</div>
+          </section>
+          <section class="card chat">
+            <div class="section-title"><h2>${t('chat.title')}</h2></div>
+            <div class="chat-messages" id="chat-msgs"></div>
+            ${soyMiembro ? `<form class="chat-form" id="f-chat">
+              <input name="texto" type="text" maxlength="2000" placeholder="${t('chat.placeholder')}" autocomplete="off">
+              <button class="btn-primary">${t('chat.send')}</button></form>`
+              : `<p class="muted small">${t('chat.onlyMembers')}</p>`}
+          </section>
+        </div>
+        <div class="stack">
+          <section class="card">
+            <div class="section-title"><h2>${t('group.participants')}</h2><span class="muted small">${miembros.length}</span></div>
+            <ul class="list">${listaMiembros}</ul>
+          </section>
+          ${adminHtml}
+        </div>
+      </div>`;
+
+    // --- Revelar / ocultar ---
+    const btnReveal = document.getElementById('btn-reveal');
+    if (btnReveal) btnReveal.addEventListener('click', () => {
+      const s = document.getElementById('secreto');
+      const oculto = s.classList.toggle('hidden');
+      btnReveal.textContent = oculto ? t('group.show') : t('group.hide');
+    });
+
+    // --- Agregar contactos ---
+    $app.querySelectorAll('[data-agregar]').forEach((b) => b.addEventListener('click', async () => {
+      setBusy(b, true, '…');
+      const { error } = await sb.from('contacts').insert({ owner_id: me.id, contact_id: b.dataset.agregar });
+      if (error) { setBusy(b, false); return toast(errMsg(error), 'error'); }
+      b.outerHTML = `<span class="tag-ok">${t('group.contact')}</span>`;
+      toast(t('group.contactAdded'));
+    }));
+
+    // --- Chat ---
+    const $msgs = document.getElementById('chat-msgs');
+    const pintados = new Set();
+    const pintarMensaje = (m) => {
+      if (pintados.has(m.id)) return;
+      pintados.add(m.id);
+      const mio = m.user_id === me.id;
+      const div = document.createElement('div');
+      div.className = 'msg' + (mio ? ' mine' : '');
+      div.innerHTML = `<div class="who">${mio ? t('common.you') : esc(nombreDe(m.user_id))} · ${fmtHora(m.created_at)}</div>
+        <div class="bubble">${esc(m.contenido)}</div>`;
+      const abajo = $msgs.scrollHeight - $msgs.scrollTop - $msgs.clientHeight < 80;
+      $msgs.appendChild(div);
+      if (abajo || mio) $msgs.scrollTop = $msgs.scrollHeight;
+    };
+    if (!mensajes.length) $msgs.innerHTML = `<p class="muted small" id="chat-vacio" style="text-align:center;margin:auto">${t('chat.empty')}</p>`;
+    mensajes.forEach(pintarMensaje);
+    $msgs.scrollTop = $msgs.scrollHeight;
+    const recibir = (m) => { document.getElementById('chat-vacio')?.remove(); pintarMensaje(m); };
+
+    state.channel = sb.channel(`grupo-${id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `group_id=eq.${id}` },
+        (payload) => recibir(payload.new))
+      .subscribe();
+
+    const fChat = document.getElementById('f-chat');
+    if (fChat) fChat.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const texto = fChat.texto.value.trim();
+      if (!texto) return;
+      const btn = fChat.querySelector('button');
+      btn.disabled = true;
+      const { data, error } = await sb.from('messages')
+        .insert({ group_id: id, user_id: me.id, contenido: texto }).select().single();
+      btn.disabled = false;
+      if (error) return toast(errMsg(error), 'error');
+      fChat.texto.value = '';
+      fChat.texto.focus();
+      recibir(data);
+    });
+
+    // --- Acciones de admin ---
+    if (me.is_admin) {
+      const recargar = () => viewGrupo(id).catch(pantallaError);
+      const accion = async (btn, rpc, args, ok, textoBusy) => {
+        setBusy(btn, true, textoBusy);
+        const { error } = await sb.rpc(rpc, args);
+        if (error) { setBusy(btn, false); return toast(errMsg(error), 'error'); }
+        toast(ok);
+        recargar();
+      };
+
+      document.getElementById('btn-resortear').addEventListener('click', (e) => {
+        if (!confirm(t('gadmin.confirmRedraw'))) return;
+        accion(e.currentTarget, 'admin_repetir_sorteo', { gid: id }, t('gadmin.redrawn'), t('create.drawing'));
+      });
+      document.getElementById('btn-borrar-grupo').addEventListener('click', async (e) => {
+        if (!confirm(t('gadmin.confirmDelete', { name: g.nombre }))) return;
+        const btn = e.currentTarget;
+        setBusy(btn, true, t('gadmin.deleting'));
+        const { error } = await sb.rpc('admin_eliminar_grupo', { gid: id });
+        if (error) { setBusy(btn, false); return toast(errMsg(error), 'error'); }
+        toast(t('gadmin.deleted'));
+        location.hash = '#/admin';
+      });
+      const btnAdd = document.getElementById('btn-add');
+      if (btnAdd) btnAdd.addEventListener('click', (e) => {
+        const uid = document.getElementById('sel-add').value;
+        if (!uid) return toast(t('gadmin.chooseFirst'), 'error');
+        if (!confirm(t('gadmin.confirmAdd', { name: nombreDe(uid) }))) return;
+        accion(e.currentTarget, 'admin_add_member', { gid: id, uid }, t('gadmin.added'), t('gadmin.adding'));
+      });
+      $app.querySelectorAll('[data-quitar-miembro]').forEach((b) => b.addEventListener('click', (e) => {
+        const uid = b.dataset.quitarMiembro;
+        const aviso = miembros.length - 1 < 3 ? '\n\n' + t('gadmin.warnFew') : '';
+        if (!confirm(t('gadmin.confirmRemove', { name: nombreDe(uid) }) + aviso)) return;
+        accion(e.currentTarget, 'admin_remove_member', { gid: id, uid }, t('gadmin.removed'), '…');
+      }));
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Panel de super admin
+  // ------------------------------------------------------------------
+  async function viewAdmin() {
+    setTitle(t('nav.admin'));
+    $app.innerHTML = loading();
+    const me = state.me;
+    const [pRes, gRes, mRes] = await Promise.all([
+      sb.from('profiles').select('*').order('created_at'),
+      sb.from('groups').select('*'),
+      sb.from('group_members').select('group_id, user_id'),
+    ]);
+    for (const r of [pRes, gRes, mRes]) if (r.error) throw r.error;
+
+    const usuarios = pRes.data;
+    const grupos = ordenarGrupos(gRes.data);
+    const porUsuario = {}, porGrupo = {};
+    mRes.data.forEach((r) => {
+      porUsuario[r.user_id] = (porUsuario[r.user_id] || 0) + 1;
+      porGrupo[r.group_id] = (porGrupo[r.group_id] || 0) + 1;
+    });
+
+    $app.innerHTML = `
+      <div class="page-head"><h1>${t('admin.title')}</h1>
+        <button class="btn-primary" id="btn-crear">${t('dash.createGroup')}</button></div>
+      <div class="stats">
+        <div class="stat"><b>${usuarios.length}</b><span>${t('admin.statUsers')}</span></div>
+        <div class="stat"><b>${grupos.length}</b><span>${t('admin.statGroups')}</span></div>
+        <div class="stat"><b>${grupos.filter((g) => g.fecha >= hoy()).length}</b><span>${t('admin.statActive')}</span></div>
+      </div>
+      <div class="stack">
+        <section class="card">
+          <div class="section-title"><h2>${t('admin.users')}</h2></div>
+          <input type="search" id="buscar-user" placeholder="${t('admin.searchUser')}" style="margin-bottom:.5rem">
+          <div class="table-wrap"><table>
+            <thead><tr><th>${t('auth.name')}</th><th>${t('auth.username')}</th><th>${t('admin.colRole')}</th>
+              <th>${t('admin.statGroups')}</th><th>${t('admin.colJoined')}</th><th></th></tr></thead>
+            <tbody>${usuarios.map((u) => `<tr data-q="${esc((u.nombre + ' ' + u.username).toLowerCase())}">
+              <td><div style="display:flex;align-items:center;gap:.5rem">${avatar(u)} ${esc(u.nombre)}</div></td>
+              <td class="user-tag">@${esc(u.username)}</td>
+              <td>${u.is_admin ? `<span class="pill admin">${t('admin.roleAdmin')}</span>` : t('auth.modeUser')}</td>
+              <td>${porUsuario[u.id] || 0}</td>
+              <td class="small muted">${fmtDia(u.created_at)}</td>
+              <td style="text-align:right">${u.id === me.id ? `<span class="muted small">${t('common.you')}</span>`
+                : `<button class="btn-danger btn-sm" data-borrar="${u.id}" data-nombre="${esc(u.nombre)}">${t('common.delete')}</button>`}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </section>
+        <section>
+          <div class="section-title"><h2>${t('admin.allGroups')}</h2><span class="muted small">${grupos.length}</span></div>
+          ${grupos.length ? `<div class="groups-grid">${grupos.map((g) => tarjetaGrupo(g, porGrupo[g.id])).join('')}</div>`
+            : `<div class="empty">${t('admin.noGroups')}</div>`}
+        </section>
+      </div>`;
+
+    document.getElementById('btn-crear').addEventListener('click', () => modalCrearGrupo([]));
+    const buscar = document.getElementById('buscar-user');
+    buscar.addEventListener('input', () => {
+      const q = buscar.value.trim().toLowerCase();
+      $app.querySelectorAll('tbody tr').forEach((tr) => { tr.hidden = q && !tr.dataset.q.includes(q); });
+    });
+    $app.querySelectorAll('[data-borrar]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(t('admin.confirmDeleteUser', { name: b.dataset.nombre }))) return;
+      setBusy(b, true, '…');
+      const { error } = await sb.rpc('admin_eliminar_usuario', { uid: b.dataset.borrar });
+      if (error) { setBusy(b, false); return toast(errMsg(error), 'error'); }
+      toast(t('admin.userDeleted'));
+      viewAdmin().catch(pantallaError);
+    }));
+  }
+
+  // ------------------------------------------------------------------
+  // Arranque
+  // ------------------------------------------------------------------
+  (async () => {
+    $app.innerHTML = loading();
+    const { data } = await sb.auth.getSession();
+    state.session = data.session;
+    route();
+  })();
+})();
