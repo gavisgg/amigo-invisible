@@ -255,4 +255,12 @@ export default {
   'srv.mailFailed': "Die E-Mail konnte nicht gesendet werden",
   'srv.badRequest': "Ungültige Anfrage",
   'srv.badAction': "Ungültige Aktion",
+
+  'edit.button': "✏️ Bearbeiten",
+  'edit.title': "Gruppe bearbeiten",
+  'edit.intro': "Ändere die Gruppendaten. Teilnehmer und Auslosung bleiben unverändert.",
+  'edit.save': "Änderungen speichern",
+  'edit.saving': "Wird gespeichert…",
+  'edit.done': "Gruppe aktualisiert",
+  'srv.onlyCreatorEdit': "Nur der Ersteller der Gruppe oder der Super-Admin kann sie bearbeiten",
 };

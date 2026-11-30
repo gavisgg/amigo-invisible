@@ -255,4 +255,12 @@ export default {
   'srv.mailFailed': "The email could not be sent",
   'srv.badRequest': "Invalid request",
   'srv.badAction': "Invalid action",
+
+  'edit.button': "✏️ Edit",
+  'edit.title': "Edit group",
+  'edit.intro': "Change the group details. Participants and the draw stay the same.",
+  'edit.save': "Save changes",
+  'edit.saving': "Saving…",
+  'edit.done': "Group updated",
+  'srv.onlyCreatorEdit': "Only the group creator or the super admin can edit it",
 };

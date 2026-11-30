@@ -407,6 +407,39 @@ begin
            or (p_modo = 'recibe' and a.receiver_id = p_user));
 end $$;
 
+-- Editar los datos de un grupo (super admin o creador del grupo).
+-- Solo cambia nombre, descripción, límite y fecha: NO toca participantes ni el sorteo.
+create or replace function public.editar_grupo(
+  p_group uuid, p_nombre text, p_descripcion text, p_limite numeric, p_fecha date
+) returns void language plpgsql security definer set search_path = '' as $$
+declare
+  uid          uuid := auth.uid();
+  creador      uuid;
+  fecha_actual date;
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+
+  select g.created_by, g.fecha into creador, fecha_actual from public.groups g where g.id = p_group;
+  if not found or not (public.es_admin() or creador = uid) then
+    raise exception 'Solo el creador del grupo o el super admin pueden editarlo';
+  end if;
+
+  if coalesce(trim(p_nombre), '') = '' then raise exception 'El grupo necesita un nombre'; end if;
+  if p_limite is null or p_limite <= 0 then raise exception 'El límite de dinero debe ser mayor que 0'; end if;
+  if p_fecha is null then raise exception 'Indica la fecha del amigo invisible'; end if;
+  -- Una fecha nueva no puede estar en el pasado (pero se puede editar un grupo ya pasado sin cambiar su fecha)
+  if p_fecha <> fecha_actual and p_fecha < current_date then
+    raise exception 'La fecha no puede estar en el pasado';
+  end if;
+
+  update public.groups
+     set nombre = trim(p_nombre),
+         descripcion = coalesce(trim(p_descripcion), ''),
+         limite_dinero = p_limite,
+         fecha = p_fecha
+   where id = p_group;
+end $$;
+
 -- ---------------------------------------------------------------------
 -- 7. REGISTRO: USERNAME LIBRE Y FICHERO DE SUPER ADMIN
 -- ---------------------------------------------------------------------
@@ -669,6 +702,7 @@ grant execute on function public.admin_remove_member(uuid, uuid) to authenticate
 grant execute on function public.admin_eliminar_grupo(uuid)    to authenticated;
 grant execute on function public.admin_eliminar_usuario(uuid)  to authenticated;
 grant execute on function public.consultar_sorteo(uuid, uuid, text) to authenticated;
+grant execute on function public.editar_grupo(uuid, text, text, numeric, date) to authenticated;
 grant execute on function public.reclamar_admin(text)          to authenticated;
 grant execute on function public.username_disponible(text)     to anon, authenticated;
 grant execute on function public.verificar_token_admin(text, text) to anon, authenticated;

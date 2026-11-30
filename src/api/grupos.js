@@ -56,6 +56,17 @@ export async function crearGrupo(g) {
 }
 
 /**
+ * Edita los datos del grupo (solo admin o creador). No toca participantes ni el sorteo.
+ * @param {string} gid
+ * @param {{ nombre: string, descripcion: string, limite: number, fecha: string }} g
+ */
+export async function editarGrupo(gid, g) {
+  ok(await sb.rpc('editar_grupo', {
+    p_group: gid, p_nombre: g.nombre, p_descripcion: g.descripcion, p_limite: g.limite, p_fecha: g.fecha,
+  }));
+}
+
+/**
  * Consulta el sorteo bajo demanda (solo admin o creador del grupo).
  * @param {string} gid
  * @param {string | null} uid  persona consultada (null con modo "todo")

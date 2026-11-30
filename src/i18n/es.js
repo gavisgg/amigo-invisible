@@ -257,4 +257,12 @@ export default {
   'srv.mailFailed': "No se pudo enviar el correo",
   'srv.badRequest': "Petición no válida",
   'srv.badAction': "Acción no válida",
+
+  'edit.button': "✏️ Editar",
+  'edit.title': "Editar grupo",
+  'edit.intro': "Cambia los datos del grupo. Los participantes y el sorteo no se modifican.",
+  'edit.save': "Guardar cambios",
+  'edit.saving': "Guardando…",
+  'edit.done': "Grupo actualizado",
+  'srv.onlyCreatorEdit': "Solo el creador del grupo o el super admin pueden editarlo",
 };

@@ -55,6 +55,7 @@ Esta guía explica cómo **montar toda la infraestructura desde cero**.
 | Contactos: desde un grupo compartido o con un **enlace de invitación**             |                                                                                                                    |
 | Crear grupos con tus contactos (mínimo 3 participantes)                                  |                                                                                                                    |
 | El **creador** de un grupo también puede consultar el sorteo bajo demanda          |                                                                                                                    |
+| El **creador** (y el super admin) puede **editar** nombre, descripción, límite y fecha sin rehacer el sorteo | |
 | Confirmar tu correo y **recuperar la contraseña** si la olvidas                    |                                                                                                                    |
 | Idioma: 🇪🇸 / 🇬🇧 / 🇩🇪, se puede cambiar en cualquier momento                         |                                                                                                                    |
 

@@ -16,6 +16,7 @@ import { participantesHtml, conectarParticipantes } from './participantes.js';
 import { chatHtml, iniciarChat } from './chat.js';
 import { consultaHtml, conectarConsulta } from './consultaSorteo.js';
 import { panelAdminHtml, conectarPanelAdmin } from './panelAdmin.js';
+import { modalEditarGrupo } from '../../components/modales/editarGrupo.js';
 
 /** @param {string} id del grupo */
 export async function viewGrupo(id) {
@@ -55,6 +56,9 @@ export async function viewGrupo(id) {
     },
   };
   const creador = g.created_by ? perfiles.get(g.created_by) : null;
+  // El super admin y el creador pueden editar los datos del grupo (sin tocar el sorteo)
+  const puedeEditar = me.is_admin || g.created_by === me.id;
+  const recargar = () => viewGrupo(id).catch(pantallaError);
 
   $app.innerHTML = `
     <p><a href="#/">${t('group.backGroups')}</a></p>
@@ -63,7 +67,9 @@ export async function viewGrupo(id) {
       <div class="stack">
         <section class="card">
           <div style="display:flex;justify-content:space-between;gap:.5rem;align-items:start">
-            <h1 style="font-size:1.5rem">${esc(g.nombre)}</h1>${estadoFecha(g.fecha)}</div>
+            <h1 style="font-size:1.5rem">${esc(g.nombre)}</h1>
+            <div style="display:flex;gap:.5rem;align-items:center">${estadoFecha(g.fecha)}
+              ${puedeEditar ? `<button class="btn-secondary btn-sm" id="btn-editar-grupo">${t('edit.button')}</button>` : ''}</div></div>
           ${creador ? `<div class="muted small">${t('group.createdBy', { name: esc(creador.nombre) })}</div>` : ''}
           <div class="info-grid">
             <div><b>${fmtFecha(g.fecha)}</b><span>${t('group.date')}</span></div>
@@ -85,7 +91,8 @@ export async function viewGrupo(id) {
   conectarParticipantes(ctx);
   iniciarChat(ctx);
   conectarConsulta(ctx);
-  conectarPanelAdmin(ctx, () => viewGrupo(id).catch(pantallaError));
+  conectarPanelAdmin(ctx, recargar);
+  document.getElementById('btn-editar-grupo')?.addEventListener('click', () => modalEditarGrupo(g, recargar));
 }
 
 /** Bloque superior: a quién te ha tocado (oculto hasta pulsar "Mostrar") */
