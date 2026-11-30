@@ -1,6 +1,7 @@
 # 🎁 Amigo Invisible
 
 Aplicación web para organizar el amigo invisible:
+
 - registro con **username**;
 - grupos con **sorteo automático y secreto**;
 - **chat** por grupo;
@@ -10,6 +11,7 @@ Aplicación web para organizar el amigo invisible:
 - disponible en **español, inglés y alemán**.
 
 Se aloja **gratis** con:
+
 - **GitHub Pages:** la web, archivos estáticos;
 - **Supabase:** base de datos, inicio de sesión, chat en tiempo real y Edge Function, en el plan *Free*;
 - **Google Apps Script:** envía los correos desde una cuenta de Gmail.
@@ -22,6 +24,7 @@ Esta guía explica cómo **montar toda la infraestructura desde cero**.
 ---
 
 ## Índice
+
 1. [Funcionalidades](#1-funcionalidades)
 2. [Arquitectura y archivos](#2-arquitectura-y-archivos)
 3. [Requisitos](#3-requisitos)
@@ -42,25 +45,25 @@ Esta guía explica cómo **montar toda la infraestructura desde cero**.
 
 ## 1. Funcionalidades
 
-| Para todos los usuarios | Para el super admin |
-|---|---|
-| Registro con nombre, username, correo y contraseña | Ver todos los usuarios (y sus correos) y eliminarlos |
-| Inicio de sesión con username | Crear grupos con cualquier usuario, participe o no él mismo |
-| Grupos: descripción, límite de dinero, fecha y **sorteo automático** al crearlos | Añadir o quitar personas de un grupo (se repite el sorteo) y repetir el sorteo |
-| Ver **solo** a quién te ha tocado regalar (oculto hasta pulsar *Mostrar*) | **Consultar el sorteo bajo demanda**: *¿a quién regala A?*, *¿quién regala a B?* o la tabla completa |
-| Chat en tiempo real por grupo | Eliminar grupos |
-| Contactos: desde un grupo compartido o con un **enlace de invitación** | |
-| Crear grupos con tus contactos (mínimo 3 participantes) | |
-| El **creador** de un grupo también puede consultar el sorteo bajo demanda | |
-| Confirmar tu correo y **recuperar la contraseña** si la olvidas | |
-| Idioma: 🇪🇸 / 🇬🇧 / 🇩🇪, se puede cambiar en cualquier momento | |
+| Para todos los usuarios                                                                   | Para el super admin                                                                                                |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Registro con nombre, username, correo y contraseña                                       | Ver todos los usuarios (y sus correos) y eliminarlos                                                               |
+| Inicio de sesión con username                                                            | Crear grupos con cualquier usuario, participe o no él mismo                                                       |
+| Grupos: descripción, límite de dinero, fecha y **sorteo automático** al crearlos | Añadir o quitar personas de un grupo (se repite el sorteo) y repetir el sorteo                                    |
+| Ver **solo** a quién te ha tocado regalar (oculto hasta pulsar *Mostrar*)        | **Consultar el sorteo bajo demanda**: *¿a quién regala A?*, *¿quién regala a B?* o la tabla completa |
+| Chat en tiempo real por grupo                                                             | Eliminar grupos                                                                                                    |
+| Contactos: desde un grupo compartido o con un **enlace de invitación**             |                                                                                                                    |
+| Crear grupos con tus contactos (mínimo 3 participantes)                                  |                                                                                                                    |
+| El **creador** de un grupo también puede consultar el sorteo bajo demanda          |                                                                                                                    |
+| Confirmar tu correo y **recuperar la contraseña** si la olvidas                    |                                                                                                                    |
+| Idioma: 🇪🇸 / 🇬🇧 / 🇩🇪, se puede cambiar en cualquier momento                         |                                                                                                                    |
 
 ---
 
 ## 2. Arquitectura y archivos
 
 ```
- Navegador ──► GitHub Pages (index.html, app.js…)
+ Navegador ──► GitHub Pages (index.html + módulos de src/)
      │
      ├──► Supabase Auth ........ inicio de sesión (username → email interno)
      ├──► Supabase Database .... tablas + reglas de seguridad (RLS) + funciones SQL
@@ -71,20 +74,85 @@ Esta guía explica cómo **montar toda la infraestructura desde cero**.
 **Cómo funciona el inicio de sesión:** el usuario escribe su *username*, y la web lo convierte en un email interno que nunca recibe correos (`username@amigo-invisible.local`). El **correo real** se guarda aparte y solo sirve para confirmarlo y recuperar la contraseña.
 
 ### Estructura del repositorio
-| Archivo | Qué es |
+
+| Archivo                                 | Qué es                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| `index.html`                          | Página principal (la que sirve GitHub Pages)                            |
+| `src/`                                | Código de la web, en módulos JavaScript (ver [2.1](#21-cómo-está-organizado-el-código-src)) |
+| `src/i18n/`                           | Textos en español, inglés y alemán (un archivo por idioma)             |
+| `styles.css`                          | Estilos                                                                  |
+| `jsconfig.json`, `src/globals.d.ts`   | Ayuda a VS Code (autocompletado y comprobación de tipos). No afectan a la web |
+| `config.js`                           | URL y clave **pública** de Supabase                               |
+| `vendor/supabase.js`                  | Librería oficial de Supabase, incluida en el repositorio                |
+| `supabase/schema.sql`                 | Base de datos: tablas, seguridad y funciones. Se puede volver a ejecutar |
+| `supabase/functions/correos/index.ts` | Edge Function que prepara y envía los correos                           |
+| `supabase/apps-script/Codigo.gs`      | Código del "cartero" de Google Apps Script                              |
+| `.gitignore`                          | Evita que se suban `.env`, `*.key` y `clave_maestra.txt`           |
+
+### 2.1 Cómo está organizado el código (src/)
+
+La web usa **módulos JavaScript nativos** (`import` / `export`). **No hay que compilar nada**: GitHub Pages sirve los archivos tal cual. `index.html` carga primero `vendor/supabase.js` y `config.js`, que son scripts normales, y después `src/main.js` con `type="module"`.
+
+```
+src/
+├── main.js            ← arranque: sesión, enlace de recuperación, idioma, iniciar el router
+├── rutas.js           ← tabla de rutas: qué vista se pinta en cada #/…
+│
+├── core/              ← la base (no depende de nada del resto)
+│   ├── enlaceInicial.js   lee el enlace con el que se abrió la web (ANTES de crear Supabase)
+│   ├── config.js          configuración pública (window.APP_CONFIG)
+│   ├── supabase.js        el ÚNICO cliente de Supabase + ok() para comprobar respuestas
+│   ├── state.js           estado global: sesión, mi perfil, mi correo, canal del chat
+│   └── router.js          router genérico por "#": leerHash(), navegar(), route()
+│
+├── i18n/              ← traducciones
+│   ├── index.js           t(), setLang(), idioma(), locale(), traducción de errores del servidor
+│   └── es.js · en.js · de.js
+│
+├── lib/               ← utilidades puras (sin Supabase)
+│   ├── dom.js             esc(), setBusy(), showFormError(), setTitle(), contenedores de la página
+│   ├── formato.js         fechas, dinero, ordenación de grupos y personas
+│   ├── errores.js         errMsg(): cualquier error → mensaje traducido
+│   └── validacion.js      reglas de username, correo, contraseña e invitación
+│
+├── api/               ← TODAS las llamadas a Supabase (sin HTML)
+│   ├── auth.js            login, registro, logout, perfil, contraseña, super admin
+│   ├── grupos.js          grupos, participantes, mi asignación, consultar sorteo
+│   ├── contactos.js · chat.js · invitaciones.js · correos.js · admin.js
+│
+├── components/        ← piezas de interfaz reutilizables
+│   ├── ui.js              toast(), openModal(), avatar(), estadoFecha(), pantallaError()
+│   ├── topbar.js · bannerCorreo.js · selectorIdioma.js · tarjetaGrupo.js
+│   └── modales/           crearGrupo.js · invitar.js · miCorreo.js · invitacionPendiente.js
+│
+└── views/             ← una pantalla por archivo
+    ├── auth/              shell.js (marcos comunes) · login · registro · recuperar · nuevaPassword · verificar
+    ├── dashboard.js · admin.js
+    └── grupo/             index.js (compone la página) · chat · participantes · consultaSorteo · panelAdmin
+```
+
+**Reglas para que siga siendo legible**
+1. **Las dependencias van en un solo sentido:** `rutas/main → views → components → api → core · lib · i18n`. Nunca al revés: por ejemplo, `core/` no importa vistas y `api/` no importa componentes.
+2. **`api/` no genera HTML y las vistas no llaman a Supabase directamente:** siempre a través de `api/`. Las funciones de `api/` **lanzan un error** si algo falla; quien las llama lo captura y lo muestra con `errMsg()`.
+3. **Todo dato de usuario que se inserta en HTML pasa por `esc()`.**
+4. **Archivos pequeños:** si uno supera las ~200 líneas, se divide.
+5. **Cuando un módulo necesita "volver a pintar" algo de una capa superior, recibe una función** en vez de importarla. Por ejemplo, `modalMiCorreo(alGuardar)` o `conectarPanelAdmin(ctx, recargar)`. Así no hay dependencias circulares.
+
+**Recetas rápidas**
+
+| Quiero… | Dónde |
 |---|---|
-| `index.html` | Página principal (la que sirve GitHub Pages) |
-| `app.js` | Toda la lógica de la web |
-| `i18n.js` | Textos en español, inglés y alemán |
-| `styles.css` | Estilos |
-| `config.js` | URL y clave **pública** de Supabase |
-| `vendor/supabase.js` | Librería oficial de Supabase, incluida en el repositorio |
-| `supabase/schema.sql` | Base de datos: tablas, seguridad y funciones. Se puede volver a ejecutar |
-| `supabase/functions/correos/index.ts` | Edge Function que prepara y envía los correos |
-| `supabase/apps-script/Codigo.gs` | Código del "cartero" de Google Apps Script |
-| `.gitignore` | Evita que se suban `.env`, `*.key` y `clave_maestra.txt` |
+| Añadir un texto | La misma clave en `src/i18n/es.js`, `en.js` y `de.js`. Se usa con `t('clave')` |
+| Llamar a una función o tabla nueva de Supabase | Una función en el archivo de `src/api/` que corresponda |
+| Añadir una pantalla | Un archivo en `src/views/` que exporte `viewAlgo()` y una línea en `src/rutas.js` |
+| Añadir una ventana emergente | Un archivo en `src/components/modales/` que use `openModal()` |
+| Cambiar cómo se ve la página de un grupo | La parte concreta en `src/views/grupo/` (chat, participantes, consulta o panel de admin) |
+
+> 💡 Los archivos que empiezan por `// @ts-check` los comprueba VS Code como si fueran TypeScript (gracias a `jsconfig.json`). Si marca algo en rojo, suele ser un error real.
+> Esta estructura está pensada para pasar a **TypeScript + Vite + GitHub Actions** más adelante: cada `archivo.js` se convertirá en `archivo.ts` sin moverlo de sitio.
 
 ### Fuera del repositorio (nunca se sube)
+
 ```
 Escritorio\
 ├── amigo_invisible\amigo-invisible\   ← este repositorio
@@ -98,15 +166,16 @@ Escritorio\
 
 ## 3. Requisitos
 
-| Herramienta | Para qué | Dónde |
-|---|---|---|
-| Cuenta de **GitHub** | Alojar el código y la web; entrar en Supabase | https://github.com/signup |
-| **Git** | Subir el código | https://git-scm.com/download/win |
-| **Python 3** | Script de super admin y generar claves | https://www.python.org/downloads/ (marca *Add python.exe to PATH*) |
-| **VS Code** + extensión **Live Server** (Ritwick Dey) | Editar y probar en local | https://code.visualstudio.com/ |
-| **Cuenta de Gmail** dedicada a la app | Remitente de los correos | https://accounts.google.com/signup |
+| Herramienta                                                        | Para qué                                      | Dónde                                                               |
+| ------------------------------------------------------------------ | ---------------------------------------------- | -------------------------------------------------------------------- |
+| Cuenta de **GitHub**                                         | Alojar el código y la web; entrar en Supabase | https://github.com/signup                                            |
+| **Git**                                                      | Subir el código                               | https://git-scm.com/download/win                                     |
+| **Python 3**                                                 | Script de super admin y generar claves         | https://www.python.org/downloads/ (marca *Add python.exe to PATH*) |
+| **VS Code** + extensión **Live Server** (Ritwick Dey) | Editar y probar en local                       | https://code.visualstudio.com/                                       |
+| **Cuenta de Gmail** dedicada a la app                        | Remitente de los correos                       | https://accounts.google.com/signup                                   |
 
 Comprueba en una terminal:
+
 ```
 git --version
 python --version
@@ -120,11 +189,11 @@ python --version
 2. **Organización:** *Type* `Personal` y *Plan* **Free**.
 3. **New project:**
 
-   | Campo | Valor |
-   |---|---|
-   | Project name | `amigo-invisible` |
+   | Campo             | Valor                                                                                                        |
+   | ----------------- | ------------------------------------------------------------------------------------------------------------ |
+   | Project name      | `amigo-invisible`                                                                                          |
    | Database password | **Generate a password** → guárdala en un **gestor de contraseñas**. No hace falta para la app |
-   | Region | **West EU (Paris)** o **Central EU (Frankfurt)** |
+   | Region            | **West EU (Paris)** o **Central EU (Frankfurt)**                                                 |
 
    Si aparecen *"Enable Data API"* o *"Enable automatic RLS"*, **déjalas activadas**.
 4. Espera 1–2 minutos a que el proyecto esté listo.
@@ -134,20 +203,23 @@ python --version
 ## 5. Supabase: inicio de sesión y URLs
 
 ### 5.1 Proveedor de email
+
 **Authentication → Sign In / Providers → Email**:
 
-| Opción | Valor |
-|---|---|
-| Email (Enable Email provider) | ✅ Activado |
-| Allow new users to sign up | ✅ Activado |
-| **Confirm email** | ❌ **Desactivado**. Los emails internos no pueden recibir correos; la confirmación del correo real la hace la propia app |
+| Opción                       | Valor                                                                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Email (Enable Email provider) | ✅ Activado                                                                                                                     |
+| Allow new users to sign up    | ✅ Activado                                                                                                                     |
+| **Confirm email**       | ❌ **Desactivado**. Los emails internos no pueden recibir correos; la confirmación del correo real la hace la propia app |
 
 Recomendado: **Minimum password length = 8**. Pulsa **Save**.
 
 ### 5.2 URLs permitidas
+
 Las usan los enlaces de los correos (confirmación y recuperación) para volver a la web.
 
 **Authentication → URL Configuration**:
+
 - **Site URL:** `https://<TU_USUARIO_GITHUB>.github.io/<NOMBRE_REPO>/`
 - **Redirect URLs** → **Add URL**:
   - `https://<TU_USUARIO_GITHUB>.github.io/<NOMBRE_REPO>/**`
@@ -195,6 +267,7 @@ Pulsa **Save**.
 Para hacerse super admin al registrarse se adjunta un **fichero firmado** generado con un script local. La firma se comprueba en el servidor con una **clave maestra** que solo conoces tú.
 
 ### 8.1 Crear el script (solo si no lo tienes)
+
 El script **no está en el repositorio**. Crea la carpeta `amigo_invisible_admin` **fuera** del repositorio y dentro un archivo `generar_admin.py` con este contenido. El script no contiene secretos: los genera.
 
 <details>
@@ -307,27 +380,32 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 ```
+
 </details>
 
 ### 8.2 Inicializar la clave maestra (solo la primera vez)
+
 ```
 cd <RUTA>\amigo_invisible_admin
 python generar_admin.py init
 ```
+
 Copia la línea SQL que muestra (`insert into public.admin_secret …`) → Supabase → **SQL Editor** → **Run**.
 
 ### 8.3 Generar un fichero de admin
+
 ```
 python generar_admin.py crear <USERNAME>
 ```
+
 Se crea `admin_<USERNAME>.key`: válido **24 h** (`--horas 72` para más), de **un solo uso** y ligado a ese username.
 
-| Comando | Qué hace |
-|---|---|
-| `init` | Crea la clave maestra y muestra su SQL |
-| `sql` | Vuelve a mostrar el SQL de la clave maestra |
-| `crear <USERNAME>` | Genera un fichero de admin |
-| `init --forzar` | Clave nueva: los ficheros antiguos dejan de valer (hay que volver a pegar el SQL) |
+| Comando              | Qué hace                                                                         |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `init`             | Crea la clave maestra y muestra su SQL                                            |
+| `sql`              | Vuelve a mostrar el SQL de la clave maestra                                       |
+| `crear <USERNAME>` | Genera un fichero de admin                                                        |
+| `init --forzar`    | Clave nueva: los ficheros antiguos dejan de valer (hay que volver a pegar el SQL) |
 
 ---
 
@@ -339,32 +417,40 @@ Los correos (confirmación del correo y recuperar contraseña) se envían **desd
 > Límite: **100 correos al día** (cuentas gratuitas de Google).
 
 ### 9.1 Cuenta de Gmail
+
 1. Crea (o usa) una cuenta de Gmail **solo para la app**: `<CUENTA_GMAIL_APP>`.
 2. Recomendado: activa la **verificación en dos pasos** en https://myaccount.google.com/security para proteger la cuenta remitente.
 3. Opcional: en Gmail → ⚙️ → *Ver todos los ajustes* → **Cuentas e importación** → *Enviar como* → nombre `Amigo Invisible`.
 
 ### 9.2 Clave compartida
+
 El Apps Script y la Edge Function comparten una clave secreta para que **solo tu Edge Function** pueda enviar correos:
+
 ```
 python -c "import secrets; print(secrets.token_hex(24))"
 ```
+
 Guarda el resultado (48 caracteres) en tu gestor de contraseñas: es `<APPS_SCRIPT_TOKEN>`.
 
 ### 9.3 Apps Script (con la sesión de `<CUENTA_GMAIL_APP>`)
+
 1. https://script.google.com → **Nuevo proyecto** → llámalo `Amigo Invisible - Correos`.
 2. Borra el contenido de `Código.gs`, pega **todo** `supabase/apps-script/Codigo.gs` y guarda (`Ctrl + S`).
 3. **⚙️ Configuración del proyecto → Propiedades del script → Añadir propiedad**:
+
    - Propiedad: `TOKEN`
    - Valor: `<APPS_SCRIPT_TOKEN>`
 
    Pulsa **Guardar**.
 4. **Dar permiso y probar:**
+
    1. vuelve al editor y elige la función **`probar`** → **▶ Ejecutar**;
    2. **Revisar permisos** → elige la cuenta;
    3. en *"Google no ha verificado esta aplicación"*: **Configuración avanzada** → **Ir a … (no seguro)** → **Permitir**. Es normal: la app es tuya.
 
    En el registro debe salir `TOKEN configurado (48 caracteres)` y llegará el correo **"Prueba – Amigo Invisible"**.
 5. **Publicar:** **Implementar → Nueva implementación** → ⚙️ **Aplicación web**:
+
    - Ejecutar como: **Yo**
    - Quién tiene acceso: **Cualquier usuario**. Es necesario para que Supabase pueda llamarlo; sin el `TOKEN` responde *"No autorizado"*.
 
@@ -373,17 +459,19 @@ Guarda el resultado (48 caracteres) en tu gestor de contraseñas: es `<APPS_SCRI
 > Para actualizar el código del Apps Script más adelante sin cambiar la URL: **Implementar → Gestionar implementaciones → ✏️ → Versión: Nueva versión → Implementar**.
 
 ### 9.4 Secretos de la Edge Function
+
 Supabase → **Edge Functions → Secrets** → **Add new secret**:
 
-| Name | Value |
-|---|---|
-| `APPS_SCRIPT_URL` | `<APPS_SCRIPT_URL>` (acaba en `/exec`) |
+| Name                  | Value                                                            |
+| --------------------- | ---------------------------------------------------------------- |
+| `APPS_SCRIPT_URL`   | `<APPS_SCRIPT_URL>` (acaba en `/exec`)                       |
 | `APPS_SCRIPT_TOKEN` | `<APPS_SCRIPT_TOKEN>` (idéntico al `TOKEN` del Apps Script) |
-| `SITE_URL` | `https://<TU_USUARIO_GITHUB>.github.io/<NOMBRE_REPO>/` |
+| `SITE_URL`          | `https://<TU_USUARIO_GITHUB>.github.io/<NOMBRE_REPO>/`         |
 
 `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` **ya vienen de serie**: no hay que añadirlas.
 
 ### 9.5 Desplegar la Edge Function
+
 1. **Edge Functions → Deploy a new function → Via Editor**.
 2. Pega **todo** `supabase/functions/correos/index.ts`.
 3. **Function name:** `correos`. Tiene que ser exactamente este nombre.
@@ -399,7 +487,12 @@ Supabase → **Edge Functions → Secrets** → **Add new secret**:
 
 Clic derecho sobre `index.html` → **Open with Live Server**. Usa ventanas de **incógnito** u otro navegador para tener varias sesiones a la vez.
 
+> ⚠️ **No abras `index.html` con doble clic** (`file://…`): los módulos JavaScript solo funcionan si la web se sirve por `http://`. Usa Live Server en local o la web publicada en GitHub Pages.
+> Tras cambiar archivos, recarga con **`Ctrl + F5`** para que el navegador no mezcle módulos viejos y nuevos.
+> Si algo no se pinta, abre la consola (**F12**): los errores indican el archivo de `src/` y la línea exacta.
+
 **Cuentas y grupos**
+
 - [ ] Registro como **super admin** (pestaña *Registrarse → Super admin*, mismo username que el `.key`, adjuntar el fichero) → aparece la etiqueta **admin**.
 - [ ] Registro de 2–3 usuarios normales (con correo).
 - [ ] El admin crea un grupo → cada usuario ve **solo** su asignación (botón *Mostrar*).
@@ -407,16 +500,19 @@ Clic derecho sobre `index.html` → **Open with Live Server**. Usa ventanas de *
 - [ ] Cambiar el idioma 🇪🇸 / 🇬🇧 / 🇩🇪 traduce toda la web.
 
 **Sorteo bajo demanda** (admin o creador del grupo)
+
 - [ ] Al entrar al grupo **no** se ve ninguna asignación ajena.
 - [ ] *¿A quién le regala…?*, *¿Quién le regala a…?* y *Ver tabla completa* funcionan, y *Ocultar* las esconde.
 - [ ] Un participante normal no ve la tarjeta de consulta.
 
 **Invitaciones**
+
 - [ ] *✉️ Invitar amigos* → copiar el enlace → abrirlo en incógnito → aparece *"X te ha invitado"* → al registrarse quedan **contactos en los dos sentidos**.
 - [ ] Un usuario ya registrado abre el enlace → *"¿Añadir como contacto?"*.
 - [ ] *Generar nuevo enlace* invalida el anterior.
 
 **Correos** (si no llega, mira en spam)
+
 - [ ] Al registrarse llega **"Confirma tu correo"** → al confirmarlo desaparece el aviso.
 - [ ] Un usuario sin correo ve **"⚠️ IMPORTANTE: REGISTRA UN CORREO"**.
 - [ ] Cerrar sesión → *¿Has olvidado tu contraseña?* → llega **"Recupera tu contraseña"** → al elegir la nueva, la antigua deja de funcionar → el mismo enlace ya no vale una segunda vez.
@@ -427,24 +523,30 @@ Clic derecho sobre `index.html` → **Open with Live Server**. Usa ventanas de *
 ## 11. Publicar en GitHub Pages
 
 ### 11.1 Configurar Git (solo la primera vez en el PC)
+
 ```
 git config --global user.name "<TU_NOMBRE>"
 git config --global user.email "<EMAIL_DE_TU_CUENTA_GITHUB>"
 ```
 
 ### 11.2 Crear el repositorio
+
 https://github.com/new → nombre `<NOMBRE_REPO>` → **Public**, porque GitHub Pages es gratis con repositorios públicos. **No** marques README, .gitignore ni licencia.
 
 ### 11.3 Subir el código
+
 Desde la carpeta del repositorio:
+
 ```
 git init
 git add .
 git status
 ```
+
 ⚠️ **Antes de continuar**, comprueba que en `git status`:
+
 - **NO** aparecen `.env`, `*.key`, `clave_maestra.txt` ni `generar_admin.py`;
-- **SÍ** aparecen `index.html`, `app.js`, `i18n.js`, `styles.css`, `config.js`, `vendor/`, `supabase/`, `.gitignore` y `README.md`.
+- **SÍ** aparecen `index.html`, `src/`, `styles.css`, `config.js`, `vendor/`, `supabase/`, `jsconfig.json`, `.gitignore` y `README.md`.
 
 ```
 git commit -m "Primera versión"
@@ -452,9 +554,11 @@ git branch -M main
 git remote add origin https://github.com/<TU_USUARIO_GITHUB>/<NOMBRE_REPO>.git
 git push -u origin main
 ```
+
 La primera vez se abrirá una ventana para iniciar sesión en GitHub.
 
 ### 11.4 Activar GitHub Pages
+
 1. Repositorio → **Settings → Pages**.
 2. **Source:** *Deploy from a branch* → **Branch:** `main` / `(root)` → **Save**.
 3. En 1–2 minutos estará en `https://<TU_USUARIO_GITHUB>.github.io/<NOMBRE_REPO>/`.
@@ -464,13 +568,13 @@ La primera vez se abrirá una ventana para iniciar sesión en GitHub.
 
 ## 12. Actualizar más adelante
 
-| Qué cambia | Qué hacer |
-|---|---|
-| Archivos de la web (`app.js`, `i18n.js`, `styles.css`…) | `git add .` → `git commit -m "…"` → `git push`. GitHub Pages se actualiza en 1–2 min (recarga con `Ctrl + F5`) |
-| `supabase/schema.sql` | Volver a ejecutarlo **entero** en el SQL Editor. No borra datos |
-| `supabase/functions/correos/index.ts` | Edge Functions → `correos` → **Code** → pegar → **Deploy** |
-| `supabase/apps-script/Codigo.gs` | Pegar en Apps Script → guardar → **Gestionar implementaciones → ✏️ → Nueva versión** |
-| Un secreto de la Edge Function | Cambiarlo en **Secrets** y **volver a desplegar** la función |
+| Qué cambia                                                    | Qué hacer                                                                                                                 |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Archivos de la web (`src/`, `styles.css`, `index.html`…) | `git add .` → `git commit -m "…"` → `git push`. GitHub Pages se actualiza en 1–2 min (recarga con `Ctrl + F5`) |
+| `supabase/schema.sql`                                        | Volver a ejecutarlo **entero** en el SQL Editor. No borra datos                                                      |
+| `supabase/functions/correos/index.ts`                        | Edge Functions → `correos` → **Code** → pegar → **Deploy**                                               |
+| `supabase/apps-script/Codigo.gs`                             | Pegar en Apps Script → guardar → **Gestionar implementaciones → ✏️ → Nueva versión**                          |
+| Un secreto de la Edge Function                                 | Cambiarlo en **Secrets** y **volver a desplegar** la función                                                  |
 
 > Orden recomendado cuando cambian varias cosas: **1) SQL → 2) Edge Function → 3) web**.
 
@@ -479,28 +583,34 @@ La primera vez se abrirá una ventana para iniciar sesión en GitHub.
 ## 13. Gestión del día a día
 
 ### Hacer super admin a alguien
+
 - **Con fichero:** `python generar_admin.py crear <SU_USERNAME>` y le pasas el `.key` para que lo adjunte al registrarse.
 - **Directamente en la base de datos**, si ya tiene cuenta: **Table Editor → profiles** → `is_admin = true`, o en el SQL Editor:
   ```sql
   update public.profiles set is_admin = true where username = '<SU_USERNAME>';
   ```
+
   Para quitarlo, lo mismo con `false`.
 
 ### Contactos e invitaciones
+
 - Cada usuario tiene un **enlace de invitación** reutilizable (*✉️ Invitar amigos*). Lo puede renovar cuando quiera.
 - Registrarse con un enlace, o aceptarlo si ya se tiene cuenta, hace a los dos **contactos el uno del otro**.
 - También se puede agregar como contacto a quien comparta grupo contigo.
 
 ### Correo y contraseñas
+
 - El correo solo sirve para **recuperar la contraseña**. Lo ve su dueño y el super admin.
 - La recuperación solo se envía a correos **confirmados**. Quien no tenga uno debe pedir ayuda al admin.
 - **Límites anti-abuso:** 1 correo de confirmación por minuto y 1 de recuperación cada 5 minutos por usuario.
 - Los correos enviados se ven en la bandeja *Enviados* de `<CUENTA_GMAIL_APP>` y en Apps Script → **Ejecuciones**.
 
 ### Proyecto pausado
+
 Si el proyecto de Supabase pasa **7 días sin uso**, se pausa y la web dará error de conexión. Para reactivarlo: panel de Supabase → **Restore project**. Los datos no se pierden.
 
 ### Límites del plan gratuito
+
 - **Supabase:** 500 MB de base de datos, 50.000 usuarios activos al mes y 500.000 ejecuciones de Edge Functions al mes.
 - **Google Apps Script:** 100 correos al día.
 
@@ -508,50 +618,53 @@ Si el proyecto de Supabase pasa **7 días sin uso**, se pausa y la web dará err
 
 ## 14. Problemas frecuentes
 
-| Problema | Solución |
-|---|---|
-| Error sobre el **email interno** al registrarse | Cambia `EMAIL_DOMAIN` en `config.js` (por ejemplo, `"amigoinvisible.app"`) |
-| *"Supabase pide confirmar el email"* | Desactiva **Confirm email** (paso 5.1) |
-| *"No hay conexión con el servidor"* | Proyecto pausado (*Restore project*) o URL mal puesta en `config.js` |
-| *"El sistema de super admin no está inicializado"* | Falta pegar el SQL de la clave maestra (paso 8.2) |
-| *"Fichero de admin no válido / caducado / ya usado"* | Genera otro con `crear` y usa exactamente el mismo username |
-| El chat no llega en tiempo real | Vuelve a ejecutar `schema.sql` (la última sección activa el tiempo real) |
-| *"No se pudo contactar con el servicio de correo"* | La Edge Function `correos` no existe o tiene otro nombre (paso 9.5) |
-| *"No se pudo enviar el correo"* | Mira **Edge Functions → correos → Logs** (tabla siguiente) |
-| *"Espera un minuto antes de pedir otro correo"* | Límite anti-abuso: espera 60 segundos |
-| *"¿Has olvidado tu contraseña?"* da error 401 | **Verify JWT** está activado en la Edge Function (paso 9.5.5) |
-| El enlace del correo lleva a una página que no carga | Falta la URL en **Redirect URLs** (paso 5.2) |
-| La web publicada no muestra los últimos cambios | Espera 2 minutos y pulsa `Ctrl + F5` |
+| Problema                                                | Solución                                                                        |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| La página se queda en *"Cargando…"* o en blanco        | ¿Se ha abierto con doble clic (`file://`)? Usa Live Server o GitHub Pages. Si no, mira la consola (F12) |
+| Consola: *"Failed to load module script"* o *"does not provide an export named…"* | Mezcla de archivos viejos y nuevos en la caché: recarga con `Ctrl + F5` |
+| Error sobre el **email interno** al registrarse   | Cambia `EMAIL_DOMAIN` en `config.js` (por ejemplo, `"amigoinvisible.app"`) |
+| *"Supabase pide confirmar el email"*                  | Desactiva **Confirm email** (paso 5.1)                                     |
+| *"No hay conexión con el servidor"*                  | Proyecto pausado (*Restore project*) o URL mal puesta en `config.js`         |
+| *"El sistema de super admin no está inicializado"*   | Falta pegar el SQL de la clave maestra (paso 8.2)                                |
+| *"Fichero de admin no válido / caducado / ya usado"* | Genera otro con `crear` y usa exactamente el mismo username                    |
+| El chat no llega en tiempo real                         | Vuelve a ejecutar `schema.sql` (la última sección activa el tiempo real)     |
+| *"No se pudo contactar con el servicio de correo"*    | La Edge Function `correos` no existe o tiene otro nombre (paso 9.5)            |
+| *"No se pudo enviar el correo"*                       | Mira **Edge Functions → correos → Logs** (tabla siguiente)               |
+| *"Espera un minuto antes de pedir otro correo"*       | Límite anti-abuso: espera 60 segundos                                           |
+| *"¿Has olvidado tu contraseña?"* da error 401       | **Verify JWT** está activado en la Edge Function (paso 9.5.5)             |
+| El enlace del correo lleva a una página que no carga   | Falta la URL en **Redirect URLs** (paso 5.2)                               |
+| La web publicada no muestra los últimos cambios        | Espera 2 minutos y pulsa `Ctrl + F5`                                           |
 
 **Mensajes en los Logs de la Edge Function**
 
-| Log | Causa → Solución |
-|---|---|
-| `APPS_SCRIPT_URL ⚠️ ... (debería acabar en /exec)` | URL incorrecta → usa la de **aplicación web** (paso 9.3.5) |
-| `Apps Script: No autorizado` | `TOKEN` ≠ `APPS_SCRIPT_TOKEN` → iguálalos y **vuelve a desplegar** |
-| `Apps Script no devolvió JSON (HTTP 401/403)` | El acceso no es *Cualquier usuario* → **Gestionar implementaciones → ✏️** |
-| `Apps Script no devolvió JSON (HTTP 404)` | URL mal copiada → cópiala de nuevo, actualiza el secreto y vuelve a desplegar |
-| `Service invoked too many times` | Límite de 100 correos al día → espera al día siguiente |
-| `...authorization...` | Falta el permiso del Apps Script → repite el paso 9.3.4 |
+| Log                                                     | Causa → Solución                                                                    |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `APPS_SCRIPT_URL ⚠️ ... (debería acabar en /exec)` | URL incorrecta → usa la de **aplicación web** (paso 9.3.5)                    |
+| `Apps Script: No autorizado`                          | `TOKEN` ≠ `APPS_SCRIPT_TOKEN` → iguálalos y **vuelve a desplegar**       |
+| `Apps Script no devolvió JSON (HTTP 401/403)`        | El acceso no es *Cualquier usuario* → **Gestionar implementaciones → ✏️** |
+| `Apps Script no devolvió JSON (HTTP 404)`            | URL mal copiada → cópiala de nuevo, actualiza el secreto y vuelve a desplegar       |
+| `Service invoked too many times`                      | Límite de 100 correos al día → espera al día siguiente                            |
+| `...authorization...`                                 | Falta el permiso del Apps Script → repite el paso 9.3.4                              |
 
 ---
 
 ## 🔒 Seguridad: qué es secreto y dónde vive
 
-| Dato | ¿Secreto? | Dónde debe estar |
-|---|---|---|
-| Project URL y Publishable key | No (públicos por diseño) | `config.js` |
-| Código de la web, `schema.sql`, Edge Function, Apps Script | No | Repositorio |
-| **Secret key / service_role** de Supabase | **Sí** | Solo en el panel de Supabase (la Edge Function la recibe de serie) |
-| **Contraseña de la base de datos** | **Sí** | Gestor de contraseñas |
-| **Clave maestra de admin** (`clave_maestra.txt`) | **Sí** | `amigo_invisible_admin\`, fuera del repositorio |
-| **Ficheros `admin_*.key`** | **Sí** (un solo uso) | `amigo_invisible_admin\` y entregados en mano |
-| **`<APPS_SCRIPT_TOKEN>`** | **Sí** | Propiedad `TOKEN` del Apps Script + secreto de Supabase + gestor de contraseñas |
-| `<APPS_SCRIPT_URL>` | Semi (no da acceso sin el token) | Secreto de Supabase |
-| Contraseña de `<CUENTA_GMAIL_APP>` | **Sí** | Gestor de contraseñas |
-| `.env` (notas locales) | **Sí** | Solo en tu PC, excluido por `.gitignore` |
+| Dato                                                          | ¿Secreto?                       | Dónde debe estar                                                                  |
+| ------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------- |
+| Project URL y Publishable key                                 | No (públicos por diseño)       | `config.js`                                                                      |
+| Código de la web, `schema.sql`, Edge Function, Apps Script | No                               | Repositorio                                                                        |
+| **Secret key / service_role** de Supabase               | **Sí**                    | Solo en el panel de Supabase (la Edge Function la recibe de serie)                 |
+| **Contraseña de la base de datos**                     | **Sí**                    | Gestor de contraseñas                                                             |
+| **Clave maestra de admin** (`clave_maestra.txt`)      | **Sí**                    | `amigo_invisible_admin\`, fuera del repositorio                                  |
+| **Ficheros `admin_*.key`**                            | **Sí** (un solo uso)      | `amigo_invisible_admin\` y entregados en mano                                    |
+| **`<APPS_SCRIPT_TOKEN>`**                             | **Sí**                    | Propiedad `TOKEN` del Apps Script + secreto de Supabase + gestor de contraseñas |
+| `<APPS_SCRIPT_URL>`                                         | Semi (no da acceso sin el token) | Secreto de Supabase                                                                |
+| Contraseña de `<CUENTA_GMAIL_APP>`                         | **Sí**                    | Gestor de contraseñas                                                             |
+| `.env` (notas locales)                                      | **Sí**                    | Solo en tu PC, excluido por `.gitignore`                                         |
 
 **Reglas de oro**
+
 - Antes de cada `git commit`, revisa `git status`: nunca deben aparecer `.env`, `*.key` ni `clave_maestra.txt`.
 - La seguridad de los datos la imponen las **reglas RLS** del servidor. Cada usuario solo puede leer:
   - **su propia** asignación del sorteo;
