@@ -1,0 +1,15 @@
+{
+  // Configuración para VS Code y para `npm run typecheck` (solo afecta a src/).
+  // checkJs: false → solo se comprueban los archivos que empiezan por // @ts-check
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "allowJs": true,
+    "checkJs": false,
+    "strict": false,
+    "noEmit": true
+  },
+  "include": ["**/*.js", "globals.d.ts"]
+}

@@ -82,7 +82,8 @@ Esta guía explica cómo **montar toda la infraestructura desde cero**.
 | `src/`                                | Código de la web, en módulos JavaScript (ver [2.1](#21-cómo-está-organizado-el-código-src)) |
 | `src/i18n/`                           | Textos en español, inglés y alemán (un archivo por idioma)             |
 | `styles.css`                          | Estilos                                                                  |
-| `jsconfig.json`, `src/globals.d.ts`   | Ayuda a VS Code (autocompletado y comprobación de tipos). No afectan a la web |
+| `src/jsconfig.json`, `src/globals.d.ts` | Ayuda a VS Code y a `npm run typecheck` (autocompletado y comprobación de tipos). No afectan a la web |
+| `package.json`, `dev/`                | Herramientas de desarrollo y tests (`npm run check`). No afectan a la web |
 | `config.js`                           | URL y clave **pública** de Supabase                               |
 | `vendor/supabase.js`                  | Librería oficial de Supabase, incluida en el repositorio                |
 | `supabase/schema.sql`                 | Base de datos: tablas, seguridad y funciones. Se puede volver a ejecutar |
@@ -149,7 +150,7 @@ src/
 | Añadir una ventana emergente | Un archivo en `src/components/modales/` que use `openModal()` |
 | Cambiar cómo se ve la página de un grupo | La parte concreta en `src/views/grupo/` (chat, participantes, consulta o panel de admin) |
 
-> 💡 Los archivos que empiezan por `// @ts-check` los comprueba VS Code como si fueran TypeScript (gracias a `jsconfig.json`). Si marca algo en rojo, suele ser un error real.
+> 💡 Los archivos que empiezan por `// @ts-check` los comprueba VS Code como si fueran TypeScript (gracias a `src/jsconfig.json`). Si marca algo en rojo, suele ser un error real.
 > Esta estructura está pensada para pasar a **TypeScript + Vite + GitHub Actions** más adelante: cada `archivo.js` se convertirá en `archivo.ts` sin moverlo de sitio.
 
 ### Fuera del repositorio (nunca se sube)
@@ -547,7 +548,7 @@ git status
 ⚠️ **Antes de continuar**, comprueba que en `git status`:
 
 - **NO** aparecen `.env`, `*.key`, `clave_maestra.txt` ni `generar_admin.py`;
-- **SÍ** aparecen `index.html`, `src/`, `styles.css`, `config.js`, `vendor/`, `supabase/`, `jsconfig.json`, `.gitignore` y `README.md`.
+- **SÍ** aparecen `index.html`, `src/`, `styles.css`, `config.js`, `vendor/`, `supabase/`, `dev/`, `package.json`, `package-lock.json`, `.gitignore` y `README.md`. **NO** debe aparecer `node_modules/`.
 
 ```
 git commit -m "Primera versión"
