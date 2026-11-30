@@ -69,8 +69,8 @@ jobs:
     environment: produccion
     outputs:
       resumen: ${{ steps.resumen.outputs.base64 }}
-    env:
-      RESUMEN: ${{ runner.temp }}/resumen.md
+    # (El resumen se escribe en $RUNNER_TEMP/resumen.md. El contexto "runner" no se puede usar
+    #  en el env del trabajo, solo dentro de los pasos: por eso los scripts usan $RUNNER_TEMP.)
     steps:
       - name: Descargar el código
         uses: actions/checkout@v7
@@ -124,7 +124,7 @@ jobs:
               echo "> ⏭️ La Edge Function **no se ha desplegado** porque falló el esquema (la función depende de él). Sigue en su versión anterior."
               echo
             fi
-            [ -f "$RESUMEN" ] && cat "$RESUMEN"
+            [ -f "$RUNNER_TEMP/resumen.md" ] && cat "$RUNNER_TEMP/resumen.md"
             echo "[Ver la ejecución completa]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
           } > "$RUNNER_TEMP/final.md"
           cat "$RUNNER_TEMP/final.md" >> "$GITHUB_STEP_SUMMARY"
