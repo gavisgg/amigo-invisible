@@ -14,6 +14,8 @@ export default {
   'common.remove': 'Quitar',
   'common.delete': 'Eliminar',
   'common.search': 'Buscar…',
+  'common.showPassword': 'Mostrar contraseña',
+  'common.hidePassword': 'Ocultar contraseña',
   'nav.myGroups': 'Mis grupos',
   'nav.admin': 'Panel admin',
   'nav.logout': 'Salir',

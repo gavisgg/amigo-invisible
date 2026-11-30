@@ -10,6 +10,7 @@ import { setLang } from './i18n/index.js';
 import { $app, loading } from './lib/dom.js';
 import { obtenerSesion, escucharSesion } from './api/auth.js';
 import { resolverRuta } from './rutas.js';
+import './components/verPassword.js'; // 👁️ en todos los campos de contraseña
 
 // Al cambiar el idioma (cualquier desplegable .lang-select) se vuelve a pintar la vista actual
 document.addEventListener('change', (e) => {
