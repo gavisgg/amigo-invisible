@@ -86,6 +86,8 @@ create table if not exists public.admin_tokens_usados (
 -- ---------------------------------------------------------------------
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  invitador uuid;
 begin
   insert into public.profiles (id, username, nombre)
   values (
@@ -93,6 +95,21 @@ begin
     lower(new.raw_user_meta_data->>'username'),
     coalesce(nullif(trim(new.raw_user_meta_data->>'nombre'), ''), new.raw_user_meta_data->>'username')
   );
+
+  -- Registro desde un enlace de invitación: contactos en los dos sentidos.
+  -- Protegido: si algo falla, el registro sigue adelante igualmente.
+  begin
+    if coalesce(new.raw_user_meta_data->>'invitacion', '') <> '' then
+      select i.user_id into invitador from public.invitaciones i
+       where i.code = lower(trim(new.raw_user_meta_data->>'invitacion'));
+      if invitador is not null then
+        perform public._conectar_contactos(new.id, invitador);
+      end if;
+    end if;
+  exception when others then
+    null;
+  end;
+
   return new;
 end $$;
 
@@ -453,6 +470,76 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- 7b. ENLACES DE INVITACIÓN
+--   Cada usuario tiene un código reutilizable hasta que lo renueve.
+--   Registrarse con él, o aceptarlo si ya tienes cuenta, os hace
+--   contactos en los dos sentidos.
+-- ---------------------------------------------------------------------
+create table if not exists public.invitaciones (
+  user_id     uuid primary key references public.profiles(id) on delete cascade,
+  code        text not null unique,
+  created_at  timestamptz not null default now()
+);
+alter table public.invitaciones enable row level security;
+revoke all on public.invitaciones from anon, authenticated;  -- solo se usa a través de funciones
+
+-- Código aleatorio de 12 caracteres (no adivinable)
+create or replace function public._nuevo_codigo()
+returns text language sql volatile set search_path = '' as $$
+  select encode(extensions.gen_random_bytes(6), 'hex');
+$$;
+
+-- A y B pasan a ser contactos el uno del otro (si ya lo eran, no pasa nada)
+create or replace function public._conectar_contactos(a uuid, b uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if a is null or b is null or a = b then return; end if;
+  insert into public.contacts (owner_id, contact_id) values (a, b) on conflict do nothing;
+  insert into public.contacts (owner_id, contact_id) values (b, a) on conflict do nothing;
+end $$;
+
+-- Devuelve mi código de invitación (lo crea la primera vez). Con p_regenerar = true lo renueva.
+create or replace function public.obtener_invitacion(p_regenerar boolean default false)
+returns text language plpgsql security definer set search_path = '' as $$
+declare
+  uid uuid := auth.uid();
+  c   text;
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+  if not p_regenerar then
+    select i.code into c from public.invitaciones i where i.user_id = uid;
+    if c is not null then return c; end if;
+  end if;
+  insert into public.invitaciones (user_id, code) values (uid, public._nuevo_codigo())
+  on conflict (user_id) do update set code = excluded.code, created_at = now()
+  returning code into c;
+  return c;
+end $$;
+
+-- Quién invita (para el aviso de bienvenida). Se puede usar sin sesión.
+create or replace function public.info_invitacion(p_code text)
+returns table (id uuid, nombre text, username text)
+language sql stable security definer set search_path = '' as $$
+  select p.id, p.nombre, p.username
+  from public.invitaciones i join public.profiles p on p.id = i.user_id
+  where i.code = lower(trim(p_code));
+$$;
+
+-- Usuario ya registrado que abre un enlace y acepta la invitación
+create or replace function public.aceptar_invitacion(p_code text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  uid       uuid := auth.uid();
+  invitador uuid;
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+  select i.user_id into invitador from public.invitaciones i where i.code = lower(trim(p_code));
+  if invitador is null then raise exception 'Invitación no válida'; end if;
+  if invitador = uid then raise exception 'No puedes aceptar tu propia invitación'; end if;
+  perform public._conectar_contactos(uid, invitador);
+end $$;
+
+-- ---------------------------------------------------------------------
 -- 8. PERMISOS DE EJECUCIÓN DE FUNCIONES
 -- ---------------------------------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
@@ -471,7 +558,11 @@ grant execute on function public.consultar_sorteo(uuid, uuid, text) to authentic
 grant execute on function public.reclamar_admin(text)          to authenticated;
 grant execute on function public.username_disponible(text)     to anon, authenticated;
 grant execute on function public.verificar_token_admin(text, text) to anon, authenticated;
--- _sortear, _exigir_admin, _validar_token_admin y handle_new_user: internas, sin acceso desde la web
+grant execute on function public.obtener_invitacion(boolean)   to authenticated;
+grant execute on function public.aceptar_invitacion(text)      to authenticated;
+grant execute on function public.info_invitacion(text)         to anon, authenticated;
+-- _sortear, _exigir_admin, _validar_token_admin, _nuevo_codigo, _conectar_contactos
+-- y handle_new_user: internas, sin acceso desde la web
 
 -- ---------------------------------------------------------------------
 -- 9. CHAT EN TIEMPO REAL
