@@ -188,6 +188,18 @@ select.lang-select {
 .chat-form { display: flex; gap: .5rem; border-top: 1px solid var(--line); padding-top: .75rem; }
 .chat-form input { flex: 1; }
 
+/* ---------- Consultar sorteo ---------- */
+.consulta-card { border-color: #cfe3d8; background: #fbfefc; }
+.consulta { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.consulta h3 { margin-bottom: .5rem; }
+.consulta .inline-form { margin-top: .5rem; }
+.consulta-res {
+  margin-top: .75rem; padding: .75rem; border-radius: 10px;
+  background: var(--accent-soft); display: grid; gap: .5rem; justify-items: start;
+}
+.pareja { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; font-size: 1.05rem; }
+.pareja .flecha { font-size: 1.1rem; }
+
 /* ---------- Admin ---------- */
 .admin-card { border-color: #f0c8c3; background: #fffaf9; }
 .admin-card h2::before { content: "🛡️ "; }

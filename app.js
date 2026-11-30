@@ -520,7 +520,8 @@
 
     const peticiones = [
       sb.from('group_members').select('user_id, profiles(id, username, nombre)').eq('group_id', id),
-      sb.from('assignments').select('giver_id, receiver_id').eq('group_id', id),
+      // Solo MI asignación (también para el admin): el resto se consulta bajo demanda
+      sb.from('assignments').select('giver_id, receiver_id').eq('group_id', id).eq('giver_id', me.id),
       sb.from('contacts').select('contact_id').eq('owner_id', me.id),
       sb.from('messages').select('id, user_id, contenido, created_at').eq('group_id', id)
         .order('created_at', { ascending: false }).limit(200),
@@ -573,21 +574,41 @@
         <div class="user-tag">@${esc(m.username)}</div></div>${accion}${quitar}</li>`;
     }).join('');
 
+    // --- Consultar sorteo bajo demanda (super admin o creador del grupo) ---
+    const puedoConsultar = me.is_admin || g.created_by === me.id;
+    const haySorteo = miembros.length >= 3;
+    let consultaHtml = '';
+    if (puedoConsultar) {
+      const dis = haySorteo ? '' : 'disabled';
+      const opciones = miembros.map((m) =>
+        `<option value="${m.id}" data-q="${esc((m.nombre + ' ' + m.username).toLowerCase())}">${esc(m.nombre)} (@${esc(m.username)})</option>`).join('');
+      const bloque = (modo, titulo) => `
+        <div class="consulta" data-modo="${modo}">
+          <h3>${titulo}</h3>
+          <input type="search" class="consulta-filtro" placeholder="${t('common.search')}" ${dis}>
+          <div class="inline-form">
+            <select class="consulta-sel" ${dis}><option value="">${t('gadmin.chooseUser')}</option>${opciones}</select>
+            <button class="btn-primary btn-sm consulta-btn" ${dis}>${t('consulta.btn')}</button>
+          </div>
+          <div class="consulta-res" hidden></div>
+        </div>`;
+      consultaHtml = `<section class="card consulta-card">
+        <h2>${t('consulta.title')}</h2>
+        <p class="help">${haySorteo ? t('consulta.help') : t('gadmin.noDraw')}</p>
+        ${bloque('regala', t('consulta.gives'))}
+        ${bloque('recibe', t('consulta.receives'))}
+        <div class="admin-actions"><button class="btn-secondary" id="btn-tabla" ${dis}>${t('consulta.showAll')}</button></div>
+        <div class="consulta-res" id="tabla-res" hidden></div>
+      </section>`;
+    }
+
     // --- Panel admin del grupo ---
     let adminHtml = '';
     if (me.is_admin) {
-      const filas = aRes.data
-        .map((a) => ({ de: perfiles.get(a.giver_id), a: perfiles.get(a.receiver_id) }))
-        .sort((x, y) => (x.de?.nombre || '').localeCompare(y.de?.nombre || '', I18N.locale));
       const noMiembros = [...perfiles.values()].filter((p) => !miembros.some((m) => m.id === p.id)).sort(porNombre);
       adminHtml = `<section class="card admin-card">
         <h2>${t('gadmin.title')}</h2>
-        <h3 style="margin-top:1rem">${t('gadmin.who')}</h3>
-        ${filas.length ? `<div class="table-wrap"><table><thead><tr><th>${t('gadmin.gives')}</th><th></th><th>${t('gadmin.to')}</th></tr></thead><tbody>
-          ${filas.map((f) => `<tr><td>${esc(f.de?.nombre || '?')} <span class="user-tag">@${esc(f.de?.username || '')}</span></td>
-            <td>→</td><td>${esc(f.a?.nombre || '?')} <span class="user-tag">@${esc(f.a?.username || '')}</span></td></tr>`).join('')}
-          </tbody></table></div>` : `<p class="muted small">${t('gadmin.noDraw')}</p>`}
-        <h3 style="margin-top:1.25rem">${t('gadmin.addPerson')}</h3>
+        <h3 style="margin-top:1rem">${t('gadmin.addPerson')}</h3>
         ${noMiembros.length ? `<div class="inline-form"><select id="sel-add"><option value="">${t('gadmin.chooseUser')}</option>
           ${noMiembros.map((p) => `<option value="${p.id}">${esc(p.nombre)} (@${esc(p.username)})</option>`).join('')}</select>
           <button class="btn-primary btn-sm" id="btn-add">${t('gadmin.addRedraw')}</button></div>`
@@ -630,6 +651,7 @@
             <div class="section-title"><h2>${t('group.participants')}</h2><span class="muted small">${miembros.length}</span></div>
             <ul class="list">${listaMiembros}</ul>
           </section>
+          ${consultaHtml}
           ${adminHtml}
         </div>
       </div>`;
@@ -693,6 +715,64 @@
       fChat.texto.focus();
       recibir(data);
     });
+
+    // --- Consultar sorteo: cada consulta se pide al servidor en el momento ---
+    if (puedoConsultar) {
+      const persona = (uid) => {
+        const p = perfiles.get(uid);
+        return p ? `<b>${esc(p.nombre)}</b> <span class="user-tag">@${esc(p.username)}</span>` : `<b>${esc(nombreDe(uid))}</b>`;
+      };
+      const pareja = (a) => `<div class="pareja"><span>${persona(a.giver_id)}</span><span class="flecha">🎁→</span><span>${persona(a.receiver_id)}</span></div>`;
+      // Al ocultar se borra del DOM, no solo se esconde
+      const mostrar = (res, html) => {
+        res.innerHTML = `${html}<button class="btn-secondary btn-sm consulta-ocultar">${t('group.hide')}</button>`;
+        res.hidden = false;
+        res.querySelector('.consulta-ocultar').addEventListener('click', () => { res.hidden = true; res.innerHTML = ''; });
+      };
+
+      $app.querySelectorAll('.consulta').forEach((box) => {
+        const filtro = box.querySelector('.consulta-filtro');
+        const sel = box.querySelector('.consulta-sel');
+        const btn = box.querySelector('.consulta-btn');
+        const res = box.querySelector('.consulta-res');
+        filtro.addEventListener('input', () => {
+          const q = filtro.value.trim().toLowerCase();
+          let primera = null;
+          [...sel.options].forEach((o) => {
+            if (!o.value) return;
+            const visible = !q || o.dataset.q.includes(q);
+            o.hidden = !visible;
+            if (visible && !primera) primera = o;
+          });
+          const actual = sel.selectedOptions[0];
+          if (q && primera && (!actual || !actual.value || actual.hidden)) sel.value = primera.value;
+        });
+        btn.addEventListener('click', async () => {
+          const uid = sel.value;
+          if (!uid) return toast(t('gadmin.chooseFirst'), 'error');
+          setBusy(btn, true, '…');
+          const { data, error } = await sb.rpc('consultar_sorteo', { p_group: id, p_user: uid, p_modo: box.dataset.modo });
+          setBusy(btn, false);
+          if (error) return toast(errMsg(error), 'error');
+          mostrar(res, data.length ? data.map(pareja).join('') : `<p class="muted small">${t('consulta.none')}</p>`);
+        });
+      });
+
+      const btnTabla = document.getElementById('btn-tabla');
+      btnTabla.addEventListener('click', async () => {
+        if (!confirm(t('consulta.confirmAll'))) return;
+        setBusy(btnTabla, true, '…');
+        const { data, error } = await sb.rpc('consultar_sorteo', { p_group: id, p_user: null, p_modo: 'todo' });
+        setBusy(btnTabla, false);
+        if (error) return toast(errMsg(error), 'error');
+        const nom = (uid) => (perfiles.get(uid)?.nombre || '');
+        const filas = data.slice().sort((x, y) => nom(x.giver_id).localeCompare(nom(y.giver_id), I18N.locale));
+        mostrar(document.getElementById('tabla-res'), `<h3>${t('gadmin.who')}</h3>
+          <div class="table-wrap"><table><thead><tr><th>${t('gadmin.gives')}</th><th></th><th>${t('gadmin.to')}</th></tr></thead><tbody>
+          ${filas.map((a) => `<tr><td>${persona(a.giver_id)}</td><td>🎁→</td><td>${persona(a.receiver_id)}</td></tr>`).join('')}
+          </tbody></table></div>`);
+      });
+    }
 
     // --- Acciones de admin ---
     if (me.is_admin) {
