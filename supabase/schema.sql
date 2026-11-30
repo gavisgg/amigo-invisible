@@ -110,6 +110,18 @@ begin
     null;
   end;
 
+  -- Correo real indicado en el registro (queda pendiente de confirmar).
+  -- Protegido: si algo falla, el registro sigue adelante igualmente.
+  begin
+    if coalesce(new.raw_user_meta_data->>'email_real', '') <> '' then
+      insert into public.user_emails (user_id, email)
+      values (new.id, lower(trim(new.raw_user_meta_data->>'email_real')))
+      on conflict (user_id) do nothing;
+    end if;
+  exception when others then
+    null;
+  end;
+
   return new;
 end $$;
 
@@ -540,6 +552,108 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- 7c. CORREO REAL DE LOS USUARIOS (confirmación y recuperar contraseña)
+--   El inicio de sesión sigue siendo con username (email interno).
+--   Este correo solo sirve para recuperar la contraseña.
+--   Lo ve su dueño y el super admin. Los correos los envía la
+--   Edge Function "correos" (supabase/functions/correos).
+-- ---------------------------------------------------------------------
+create table if not exists public.user_emails (
+  user_id       uuid primary key references public.profiles(id) on delete cascade,
+  email         text not null check (char_length(email) <= 254 and email ~* '^[^@\s]+@[^@\s]+\.[^@\s]+$'),
+  verificado    boolean not null default false,
+  token_hash    text,           -- hash del enlace de confirmación pendiente
+  token_expira  timestamptz,
+  ultimo_envio  timestamptz,    -- anti-abuso: último correo de confirmación
+  ultimo_reset  timestamptz,    -- anti-abuso: último correo de recuperación
+  updated_at    timestamptz not null default now()
+);
+alter table public.user_emails enable row level security;
+revoke all on public.user_emails from anon, authenticated;
+grant select (user_id, email, verificado) on public.user_emails to authenticated;  -- nunca el token
+
+drop policy if exists user_emails_select on public.user_emails;
+create policy user_emails_select on public.user_emails for select to authenticated
+  using (user_id = auth.uid() or public.es_admin());
+
+-- Guardar o cambiar mi correo. Si cambia, vuelve a quedar sin confirmar.
+create or replace function public.guardar_email(p_email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  uid uuid := auth.uid();
+  e   text := lower(trim(coalesce(p_email, '')));
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+  if char_length(e) > 254 or e !~* '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
+    raise exception 'Correo no válido';
+  end if;
+  insert into public.user_emails (user_id, email) values (uid, e)
+  on conflict (user_id) do update
+    set email = excluded.email, verificado = false, token_hash = null,
+        token_expira = null, updated_at = now()
+    where public.user_emails.email is distinct from excluded.email;
+end $$;
+
+-- [Solo Edge Function] Prepara el correo de confirmación: crea un enlace de un solo uso (24 h).
+-- En la base de datos solo se guarda el hash del enlace.
+create or replace function public.preparar_verificacion(p_user uuid)
+returns table (email text, token text)
+language plpgsql security definer set search_path = '' as $$
+declare
+  r  public.user_emails%rowtype;
+  tk text;
+begin
+  select * into r from public.user_emails u where u.user_id = p_user for update;
+  if not found then raise exception 'No tienes ningún correo registrado'; end if;
+  if r.verificado then raise exception 'Tu correo ya está confirmado'; end if;
+  if r.ultimo_envio is not null and r.ultimo_envio > now() - interval '60 seconds' then
+    raise exception 'Espera un minuto antes de pedir otro correo';
+  end if;
+  tk := encode(extensions.gen_random_bytes(24), 'hex');
+  update public.user_emails u
+     set token_hash = encode(extensions.digest(tk, 'sha256'), 'hex'),
+         token_expira = now() + interval '24 hours',
+         ultimo_envio = now()
+   where u.user_id = p_user;
+  return query select r.email, tk;
+end $$;
+
+-- Confirmar el correo desde el enlace recibido (funciona con o sin sesión)
+create or replace function public.confirmar_email(p_token text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare
+  e text;
+begin
+  update public.user_emails u
+     set verificado = true, token_hash = null, token_expira = null, updated_at = now()
+   where u.token_hash = encode(extensions.digest(coalesce(p_token, ''), 'sha256'), 'hex')
+     and u.token_expira > now()
+  returning u.email into e;
+  if e is null then raise exception 'Enlace de confirmación no válido o caducado'; end if;
+  return e;
+end $$;
+
+-- [Solo Edge Function] ¿A qué correo confirmado se envía la recuperación de este username?
+-- Como mucho 1 correo cada 5 minutos por usuario. Si no procede, no devuelve nada (sin pistas).
+create or replace function public.preparar_recuperacion(p_username text)
+returns table (user_id uuid, email text)
+language plpgsql security definer set search_path = '' as $$
+declare
+  uid uuid;
+  e   text;
+begin
+  select p.id into uid from public.profiles p where p.username = lower(trim(coalesce(p_username, '')));
+  if uid is null then return; end if;
+  select u.email into e from public.user_emails u
+   where u.user_id = uid and u.verificado
+     and (u.ultimo_reset is null or u.ultimo_reset < now() - interval '5 minutes')
+   for update;
+  if e is null then return; end if;
+  update public.user_emails u set ultimo_reset = now() where u.user_id = uid;
+  return query select uid, e;
+end $$;
+
+-- ---------------------------------------------------------------------
 -- 8. PERMISOS DE EJECUCIÓN DE FUNCIONES
 -- ---------------------------------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
@@ -561,6 +675,12 @@ grant execute on function public.verificar_token_admin(text, text) to anon, auth
 grant execute on function public.obtener_invitacion(boolean)   to authenticated;
 grant execute on function public.aceptar_invitacion(text)      to authenticated;
 grant execute on function public.info_invitacion(text)         to anon, authenticated;
+grant execute on function public.guardar_email(text)           to authenticated;
+grant execute on function public.confirmar_email(text)         to anon, authenticated;
+-- Solo para la Edge Function "correos" (usa la clave secreta del servidor, nunca la web):
+grant execute on function public.preparar_verificacion(uuid)   to service_role;
+grant execute on function public.preparar_recuperacion(text)   to service_role;
+grant select on public.profiles to service_role;  -- la Edge Function lee el nombre para el saludo
 -- _sortear, _exigir_admin, _validar_token_admin, _nuevo_codigo, _conectar_contactos
 -- y handle_new_user: internas, sin acceso desde la web
 
