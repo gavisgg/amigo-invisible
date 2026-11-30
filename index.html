@@ -15,9 +15,10 @@
   <div id="modal-root"></div>
   <div id="toast" class="toast" hidden></div>
 
+  <!-- Librería de Supabase y configuración pública (scripts normales, se cargan primero) -->
   <script src="vendor/supabase.js"></script>
   <script src="config.js"></script>
-  <script src="i18n.js"></script>
-  <script src="app.js"></script>
+  <!-- La app: módulos JavaScript nativos (src/). Necesita servirse por http: Live Server o GitHub Pages -->
+  <script type="module" src="src/main.js"></script>
 </body>
 </html>
