@@ -572,13 +572,63 @@ La primera vez se abrirá una ventana para iniciar sesión en GitHub.
 
 | Qué cambia                                                    | Qué hacer                                                                                                                 |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Archivos de la web (`src/`, `styles.css`, `index.html`…) | `git add .` → `git commit -m "…"` → `git push`. GitHub Pages se actualiza en 1–2 min (recarga con `Ctrl + F5`) |
+| Archivos de la web (`src/`, `styles.css`, `index.html`…) | En una **rama**: `npm run check` → *commit* → *push* → **pull request** a `main` → *merge* cuando el check esté en verde (ver [12.1](#121-tests-y-protección-de-main)). GitHub Pages se actualiza en 1–2 min (recarga con `Ctrl + F5`) |
 | `supabase/schema.sql`                                        | Volver a ejecutarlo **entero** en el SQL Editor. No borra datos                                                      |
 | `supabase/functions/correos/index.ts`                        | Edge Functions → `correos` → **Code** → pegar → **Deploy**                                               |
 | `supabase/apps-script/Codigo.gs`                             | Pegar en Apps Script → guardar → **Gestionar implementaciones → ✏️ → Nueva versión**                          |
 | Un secreto de la Edge Function                                 | Cambiarlo en **Secrets** y **volver a desplegar** la función                                                  |
 
 > Orden recomendado cuando cambian varias cosas: **1) SQL → 2) Edge Function → 3) web**.
+
+### 12.1 Tests y protección de main
+
+Ningún cambio llega a `main` sin pasar los tests automáticos:
+
+```
+rama nueva → cambios → npm run check (en tu PC) → commit → push
+          → pull request a main → GitHub ejecuta los tests (GitHub Actions)
+          → ✅ Merge (GitHub Pages publica)   |   ❌ corregir y volver a hacer push
+```
+
+**Comandos** (desde la raíz del repositorio; la primera vez, `npm install`):
+
+| Comando | Qué hace |
+|---|---|
+| `npm run check` | **Todo**: tipos + lint + tests. Es lo mismo que ejecuta GitHub |
+| `npm test` | Solo los tests |
+| `npm run test:watch` | Tests que se repiten al guardar un archivo |
+| `npm run lint` | Solo ESLint (errores comunes de código) |
+| `npm run typecheck` | Solo la comprobación de tipos (archivos con `// @ts-check`) |
+
+**Qué comprueban los tests** (`dev/tests/unit/`). Supabase está **simulado**: nunca se conectan a tu proyecto real.
+
+| Test | Comprueba |
+|---|---|
+| `i18n` | ES, EN y DE tienen las mismas claves y las mismas `{variables}`, ninguna vacía, y toda clave usada en `src/` existe |
+| `errores-sql` | Cada error de `schema.sql` y de la Edge Function tiene traducción (`srv.*`) |
+| `formato` | Fechas, días que faltan, orden de los grupos y dinero en los tres idiomas |
+| `validacion` | Username, correo, invitación y contraseña (las mismas reglas que la base de datos) |
+| `errores` | `errMsg()` convierte los errores de Supabase en mensajes traducidos |
+| `escapado` | **Seguridad (XSS):** nombres, descripciones o correos maliciosos nunca se convierten en HTML |
+| `estructura` | Las reglas de arquitectura de la sección 2.1 (dependencias en un solo sentido, Supabase solo desde `api/`) |
+
+**El cerrojo en GitHub**
+- **Workflow:** `.github/workflows/tests.yml` ejecuta `npm ci` + `npm run check` en cada *pull request* y en cada *push* a `main`. Tiene permisos de solo lectura, no usa secretos y no se conecta a Supabase.
+- **Regla de protección** (*Settings → Rules → Rulesets → "Proteger main"*). Si montas el proyecto desde cero, créala **después** de que el check se haya ejecutado una vez, en la primera *pull request*:
+  - **Enforcement:** *Active*.
+  - **Bypass list:** vacía.
+  - **Target:** *Include default branch*.
+  - ✅ *Restrict deletions* · ✅ *Block force pushes*.
+  - ✅ *Require a pull request before merging*, con **Required approvals: 0**. Si trabajas solo, con 1 te bloquearías.
+  - ✅ *Require status checks to pass* → añadir **`Calidad (tipos, lint y tests)`** y marcar *Require branches to be up to date*.
+- **Emergencia:** para saltarte la regla puntualmente, ponla en *Disabled* y vuelve a activarla después.
+
+**Si un check falla**
+1. En la *pull request* → **Details** junto al check (o pestaña **Actions**) → mira el paso en rojo.
+2. Reprodúcelo en tu PC con `npm ci && npm run check`, que instala exactamente las mismas versiones que GitHub.
+3. Corrige, haz *commit* y *push* a la misma rama: el check se repite solo.
+
+**Añadir un test:** crea `dev/tests/unit/<nombre>.test.js` (Vitest). Tienes `document` y `localStorage` simulados, y las utilidades `leer()`, `archivosJs()` y `montar()` en `dev/tests/utils.js`.
 
 ---
 
