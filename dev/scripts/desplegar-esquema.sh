@@ -10,7 +10,7 @@
 #  Escribe un resumen en Markdown en $RESUMEN.
 # =====================================================================
 set -uo pipefail
-RESUMEN="${RESUMEN:-/dev/null}"
+RESUMEN="${RESUMEN:-${RUNNER_TEMP:-/tmp}/resumen.md}"
 LOG="$(mktemp)"
 
 : "${SUPABASE_DB_URL:?Falta el secreto SUPABASE_DB_URL en el environment "produccion"}"
