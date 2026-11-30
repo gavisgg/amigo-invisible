@@ -1,0 +1,46 @@
+# Tests automáticos: se ejecutan en cada pull request hacia main y en cada push a main.
+# La regla de protección de main exige que este check ("Calidad (tipos, lint y tests)")
+# esté en verde para poder hacer merge.
+#
+# Seguridad:
+#  - Permisos de solo lectura: este workflow no puede modificar el repositorio.
+#  - No usa ningún secreto ni se conecta a Supabase (en los tests Supabase está simulado).
+#  - Se dispara con "pull_request" (NO "pull_request_target"): el código de un fork no tiene acceso a nada.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Si se hace push otra vez a la misma rama, se cancela la ejecución anterior
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  calidad:
+    name: Calidad (tipos, lint y tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Instalar Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar herramientas (versiones exactas de package-lock.json)
+        run: npm ci
+
+      - name: Tipos + lint + tests
+        run: npm run check

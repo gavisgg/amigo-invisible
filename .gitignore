@@ -4,6 +4,10 @@
 clave_maestra.txt
 amigo_invisible_admin/
 
+# Herramientas de desarrollo (se descargan con `npm install`)
+node_modules/
+coverage/
+
 # Sistema / editor
 .DS_Store
 Thumbs.db
