@@ -7,6 +7,8 @@ amigo_invisible_admin/
 # Herramientas de desarrollo (se descargan con `npm install`)
 node_modules/
 coverage/
+# Copias temporales de `npm run test:db` (el esquema real es supabase/schema.sql)
+supabase/migrations/
 
 # Sistema / editor
 .DS_Store

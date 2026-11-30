@@ -1,10 +1,12 @@
 # Tests automáticos: se ejecutan en cada pull request hacia main y en cada push a main.
-# La regla de protección de main exige que este check ("Calidad (tipos, lint y tests)")
-# esté en verde para poder hacer merge.
+# La regla de protección de main exige que estos dos checks estén en verde para poder hacer merge:
+#   - "Calidad (tipos, lint y tests)"
+#   - "Seguridad base de datos (pgTAP)"
 #
 # Seguridad:
 #  - Permisos de solo lectura: este workflow no puede modificar el repositorio.
-#  - No usa ningún secreto ni se conecta a Supabase (en los tests Supabase está simulado).
+#  - No usa ningún secreto ni se conecta al Supabase real: los tests de la web lo simulan
+#    y los de base de datos usan un Supabase LOCAL desechable dentro del propio servidor de GitHub.
 #  - Se dispara con "pull_request" (NO "pull_request_target"): el código de un fork no tiene acceso a nada.
 name: Tests
 
@@ -44,3 +46,25 @@ jobs:
 
       - name: Tipos + lint + tests
         run: npm run check
+
+  base-de-datos:
+    name: Seguridad base de datos (pgTAP)
+    runs-on: ubuntu-latest   # trae Docker de serie
+    timeout-minutes: 15
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Instalar Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar herramientas (incluye la CLI de Supabase)
+        run: npm ci
+
+      - name: Tests de seguridad de la base de datos (Supabase local + pgTAP)
+        run: npm run test:db
