@@ -188,6 +188,15 @@ select.lang-select {
 .chat-form { display: flex; gap: .5rem; border-top: 1px solid var(--line); padding-top: .75rem; }
 .chat-form input { flex: 1; }
 
+/* ---------- Invitaciones ---------- */
+.page-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.inline-form input { flex: 1; min-width: 0; }
+.inv-banner {
+  background: var(--accent-soft); color: var(--accent); border-radius: 10px;
+  padding: .6rem .8rem; margin: .75rem 0 .25rem; font-size: .9rem;
+}
+.inv-banner.invalid { background: #fdf0ee; color: var(--danger); }
+
 /* ---------- Consultar sorteo ---------- */
 .consulta-card { border-color: #cfe3d8; background: #fbfefc; }
 .consulta { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }

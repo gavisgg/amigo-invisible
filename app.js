@@ -166,10 +166,30 @@
     if (state.channel) { sb.removeChannel(state.channel); state.channel = null; }
   }
 
+  // ------------------------------------------------------------------
+  // Invitación pendiente (?inv=CODIGO). Se guarda mientras dure la visita,
+  // para no perderla al cambiar de pestaña o de idioma.
+  // ------------------------------------------------------------------
+  const invPendiente = {
+    get() { try { return sessionStorage.getItem('invitacion'); } catch (_) { return null; } },
+    set(c) { try { sessionStorage.setItem('invitacion', c); } catch (_) { /* nada */ } },
+    clear() { try { sessionStorage.removeItem('invitacion'); } catch (_) { /* nada */ } },
+  };
+  let infoInvCache = null;
+  async function infoInvitacion(code) {
+    if (infoInvCache && infoInvCache.code === code) return infoInvCache.data;
+    const { data, error } = await sb.rpc('info_invitacion', { p_code: code });
+    if (error) throw error;
+    infoInvCache = { code, data: (data && data[0]) || null };
+    return infoInvCache.data;
+  }
+
   async function route() {
     limpiarCanal();
     closeModal();
-    const h = location.hash.slice(1) || '/';
+    const [h, qs] = (location.hash.slice(1) || '/').split('?');
+    const inv = new URLSearchParams(qs || '').get('inv');
+    if (inv && /^[a-f0-9]{6,64}$/i.test(inv)) invPendiente.set(inv.toLowerCase());
     try {
       if (!state.session) {
         renderTopbar();
@@ -212,8 +232,28 @@
           <a href="#/login" class="tab ${tab === 'login' ? 'active' : ''}">${t('auth.login')}</a>
           <a href="#/registro" class="tab ${tab === 'registro' ? 'active' : ''}">${t('auth.register')}</a>
         </div>
+        <div id="inv-banner"></div>
         ${inner}
       </div></section>`;
+    pintarBannerInvitacion(tab);
+  }
+
+  // Aviso "X te ha invitado" en las pantallas de inicio de sesión y registro
+  async function pintarBannerInvitacion(tab) {
+    const code = invPendiente.get();
+    const box = document.getElementById('inv-banner');
+    if (!code || !box) return;
+    try {
+      const inv = await infoInvitacion(code);
+      if (!document.body.contains(box)) return;
+      if (!inv) {
+        invPendiente.clear();
+        box.innerHTML = `<div class="inv-banner invalid">${t('invite.invalid')}</div>`;
+        return;
+      }
+      const name = `${esc(inv.nombre)} (@${esc(inv.username)})`;
+      box.innerHTML = `<div class="inv-banner">${t(tab === 'login' ? 'invite.bannerLogin' : 'invite.bannerRegister', { name })}</div>`;
+    } catch (_) { /* sin aviso si falla: el registro funciona igual */ }
   }
 
   function viewLogin(mensaje = '') {
@@ -312,19 +352,28 @@
           if (v.error) throw v.error;
         }
 
+        // Si viene de un enlace de invitación, el servidor crea los contactos al registrarse
+        const invitacion = invPendiente.get();
+        const metadata = { username, nombre };
+        if (invitacion) metadata.invitacion = invitacion;
+
         const { data, error } = await sb.auth.signUp({
           email: emailDe(username), password,
-          options: { data: { username, nombre } },
+          options: { data: metadata },
         });
         if (error) throw error;
         if (!data.session) throw new Error(t('auth.confirmEmail'));
         state.session = data.session;
         state.me = null;
+        const invitador = invitacion && infoInvCache && infoInvCache.code === invitacion ? infoInvCache.data : null;
+        invPendiente.clear();
 
         if (esAdmin) {
           const r = await sb.rpc('reclamar_admin', { p_token: token });
           if (r.error) toast(t('auth.adminFailed', { msg: errMsg(r.error) }), 'error');
           else toast(t('auth.welcomeAdmin'));
+        } else if (invitador) {
+          toast(t('invite.joined', { name: invitador.nombre }));
         } else {
           toast(t('auth.welcome'));
         }
@@ -385,7 +434,10 @@
     $app.innerHTML = `
       <div class="page-head">
         <h1>${t('dash.hello', { name: esc(me.nombre) })}</h1>
-        <button class="btn-primary" id="btn-crear">${t('dash.createGroup')}</button>
+        <div class="page-actions">
+          <button class="btn-secondary" id="btn-invitar">${t('invite.button')}</button>
+          <button class="btn-primary" id="btn-crear">${t('dash.createGroup')}</button>
+        </div>
       </div>
       <div class="grid-main">
         <section>
@@ -405,6 +457,7 @@
       </div>`;
 
     document.getElementById('btn-crear').addEventListener('click', () => modalCrearGrupo(contactos));
+    document.getElementById('btn-invitar').addEventListener('click', () => modalInvitar());
     $app.querySelectorAll('[data-quitar]').forEach((b) => b.addEventListener('click', async () => {
       setBusy(b, true, '…');
       const { error } = await sb.from('contacts').delete().eq('owner_id', me.id).eq('contact_id', b.dataset.quitar);
@@ -412,6 +465,92 @@
       toast(t('dash.contactRemoved'));
       viewDashboard().catch(pantallaError);
     }));
+
+    revisarInvitacionPendiente();
+  }
+
+  // ------------------------------------------------------------------
+  // Invitaciones
+  // ------------------------------------------------------------------
+  // Usuario ya registrado que ha abierto un enlace: "X te ha invitado — ¿Añadir como contacto?"
+  async function revisarInvitacionPendiente() {
+    const code = invPendiente.get();
+    if (!code) return;
+    let inv;
+    try { inv = await infoInvitacion(code); } catch (_) { return; }
+    if (!inv) { invPendiente.clear(); return toast(t('invite.invalid'), 'error'); }
+    if (inv.id === state.me.id) { invPendiente.clear(); return toast(t('invite.own')); }
+
+    const modal = openModal(`
+      <h2>${t('invite.pendingTitle', { name: esc(inv.nombre) })}</h2>
+      <p>${t('invite.pendingText', { name: esc(inv.nombre), username: esc(inv.username) })}</p>
+      <div class="form-actions">
+        <button class="btn-secondary" id="inv-ignorar">${t('invite.ignore')}</button>
+        <button class="btn-primary" id="inv-aceptar">${t('invite.accept')}</button>
+      </div>`);
+    modal.querySelector('#inv-ignorar').addEventListener('click', () => { invPendiente.clear(); closeModal(); });
+    modal.querySelector('#inv-aceptar').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      setBusy(btn, true);
+      const { error } = await sb.rpc('aceptar_invitacion', { p_code: code });
+      if (error) { setBusy(btn, false); return toast(errMsg(error), 'error'); }
+      invPendiente.clear();
+      closeModal();
+      toast(t('invite.accepted', { name: inv.nombre }));
+      viewDashboard().catch(pantallaError);
+    });
+  }
+
+  // Ventana "Invitar amigos": enlace personal reutilizable hasta que se renueve
+  async function modalInvitar() {
+    const puedeCompartir = typeof navigator.share === 'function';
+    const modal = openModal(`
+      <h2>${t('invite.title')}</h2>
+      <p class="muted small">${t('invite.intro')}</p>
+      <div class="inline-form">
+        <input type="text" id="inv-link" readonly value="${t('common.loading')}">
+        <button class="btn-primary btn-sm" id="inv-copiar" disabled>${t('invite.copy')}</button>
+      </div>
+      <p class="help">${t('invite.reusable')}</p>
+      <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap">
+        <button class="btn-secondary btn-sm" id="inv-renovar" disabled>${t('invite.renew')}</button>
+        <span style="display:flex;gap:.5rem">
+          ${puedeCompartir ? `<button class="btn-secondary btn-sm" id="inv-compartir" disabled>${t('invite.share')}</button>` : ''}
+          <button class="btn-secondary btn-sm" data-close>${t('common.close')}</button>
+        </span>
+      </div>`);
+
+    const input = modal.querySelector('#inv-link');
+    const btnCopiar = modal.querySelector('#inv-copiar');
+    const btnRenovar = modal.querySelector('#inv-renovar');
+    const btnCompartir = modal.querySelector('#inv-compartir');
+    const botones = [btnCopiar, btnRenovar, btnCompartir].filter(Boolean);
+    const enlace = (code) => `${location.origin}${location.pathname}#/registro?inv=${code}`;
+
+    const cargar = async (regenerar) => {
+      botones.forEach((b) => { b.disabled = true; });
+      const { data, error } = await sb.rpc('obtener_invitacion', { p_regenerar: regenerar });
+      botones.forEach((b) => { b.disabled = false; });
+      if (error) { toast(errMsg(error), 'error'); return false; }
+      input.value = enlace(data);
+      return true;
+    };
+
+    input.addEventListener('focus', () => input.select());
+    btnCopiar.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(input.value); }
+      catch (_) { input.select(); document.execCommand('copy'); }
+      toast(t('invite.copied'));
+    });
+    if (btnCompartir) btnCompartir.addEventListener('click', () => {
+      navigator.share({ title: t('app.title'), text: t('invite.shareText'), url: input.value }).catch(() => {});
+    });
+    btnRenovar.addEventListener('click', async () => {
+      if (!confirm(t('invite.confirmRenew'))) return;
+      if (await cargar(true)) toast(t('invite.renewed'));
+    });
+
+    await cargar(false);
   }
 
   // ------------------------------------------------------------------
