@@ -111,7 +111,7 @@ const esc = (s: string) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const rellenar = (s: string, v: Record<string, string>) => s.replace(/\{(\w+)\}/g, (m, k) => (k in v ? esc(v[k]) : m));
 
-// Solo se aceptan como destino la web publicada o Live Server en local: esto es una prueba
+// Solo se aceptan como destino la web publicada o Live Server en local: esto es una prueba1
 function baseSegura(b: unknown): string {
   if (typeof b === 'string') {
     if (SITE_URL && b.startsWith(SITE_URL)) return b;

@@ -449,7 +449,7 @@ returns boolean language sql stable security definer set search_path = '' as $$
 $$;
 
 -- Valida un fichero admin.key (base64 de un JSON firmado con HMAC-SHA256).
--- Devuelve el id del fichero si es válido; si no, lanza un error. Esto es una prueba
+-- Devuelve el id del fichero si es válido; si no, lanza un error. Esto es una prueba1
 create or replace function public._validar_token_admin(p_token text, p_username text)
 returns text language plpgsql stable security definer set search_path = '' as $$
 declare
