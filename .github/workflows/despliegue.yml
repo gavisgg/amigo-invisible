@@ -1,0 +1,173 @@
+# Despliegue automático a Supabase cuando llega algo a main (siempre vía pull request con los tests en verde).
+#
+#   1. Vuelve a pasar TODOS los tests sobre el código ya fusionado.
+#   2. Mira qué ha cambiado: supabase/schema.sql y/o supabase/functions/correos/.
+#   3. Esquema: verificacion_antes + schema.sql + verificacion en UNA transacción → si falla, no se aplica nada.
+#   4. Edge Function: guarda la actual → despliega → prueba de salud → si falla, restaura la anterior.
+#   5. Resumen en la ejecución; si algo falla: avisos en el commit + correo de GitHub + issue automática.
+#
+# Seguridad:
+#  - Los secretos están en el environment "produccion", que SOLO puede usar la rama main.
+#  - Las pull requests (también las de forks) NO ejecutan este workflow ni ven sus secretos.
+#  - Permisos mínimos: solo lectura, salvo el trabajo que abre la issue (issues: write, sin secretos).
+name: Despliegue
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:   # Actions → Despliegue → Run workflow: vuelve a desplegarlo TODO
+
+permissions:
+  contents: read
+
+# Un solo despliegue a la vez; si llega otro, espera (nunca se interrumpe uno a medias)
+concurrency:
+  group: despliegue-produccion
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
+  cambios:
+    name: ¿Qué ha cambiado?
+    runs-on: ubuntu-latest
+    outputs:
+      esquema: ${{ steps.diff.outputs.esquema }}
+      funcion: ${{ steps.diff.outputs.funcion }}
+    steps:
+      - name: Descargar el código (con historial)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Comparar con la versión anterior de main
+        id: diff
+        env:
+          ANTES: ${{ github.event.before }}
+          EVENTO: ${{ github.event_name }}
+        run: |
+          if [ "$EVENTO" = "workflow_dispatch" ] || [ -z "$ANTES" ] || [ "$ANTES" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$ANTES^{commit}" 2>/dev/null; then
+            echo "Despliegue completo (manual o sin versión anterior con la que comparar)."
+            echo "esquema=true" >> "$GITHUB_OUTPUT"; echo "funcion=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CAMBIADOS="$(git diff --name-only "$ANTES" "$GITHUB_SHA")"
+          echo "Archivos cambiados:"; echo "$CAMBIADOS"
+          echo "esquema=$(echo "$CAMBIADOS" | grep -qx 'supabase/schema.sql' && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "funcion=$(echo "$CAMBIADOS" | grep -q '^supabase/functions/correos/' && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  desplegar:
+    name: Desplegar en Supabase
+    needs: [tests, cambios]
+    if: needs.cambios.outputs.esquema == 'true' || needs.cambios.outputs.funcion == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: produccion
+    outputs:
+      resumen: ${{ steps.resumen.outputs.base64 }}
+    env:
+      RESUMEN: ${{ runner.temp }}/resumen.md
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Instalar Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar herramientas (CLI de Supabase)
+        run: npm ci
+
+      - name: Esquema → aplicar schema.sql (todo o nada)
+        id: esquema
+        if: needs.cambios.outputs.esquema == 'true'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: bash dev/scripts/desplegar-esquema.sh
+
+      - name: Edge Function → desplegar correos (con vuelta atrás)
+        id: funcion
+        # Solo si el esquema ha ido bien o no había que tocarlo (la función usa el esquema)
+        if: needs.cambios.outputs.funcion == 'true' && steps.esquema.outcome != 'failure'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: bash dev/scripts/desplegar-funcion.sh
+
+      - name: Resumen del despliegue
+        id: resumen
+        if: always()
+        env:
+          ESQUEMA: ${{ needs.cambios.outputs.esquema }}
+          FUNCION: ${{ needs.cambios.outputs.funcion }}
+          R_ESQUEMA: ${{ steps.esquema.outcome }}
+          R_FUNCION: ${{ steps.funcion.outcome }}
+        run: |
+          estado() { case "$1" in success) echo "✅ Correcto";; failure) echo "❌ Falló";; skipped) echo "⏭️ No ejecutado";; *) echo "—";; esac; }
+          {
+            echo "## 🚀 Despliegue a Supabase"
+            echo
+            echo "| Parte | ¿Cambió? | Resultado |"
+            echo "|---|---|---|"
+            echo "| Esquema (\`schema.sql\`) | $([ "$ESQUEMA" = true ] && echo Sí || echo No) | $([ "$ESQUEMA" = true ] && estado "$R_ESQUEMA" || echo '—') |"
+            echo "| Edge Function \`correos\` | $([ "$FUNCION" = true ] && echo Sí || echo No) | $([ "$FUNCION" = true ] && estado "$R_FUNCION" || echo '—') |"
+            echo
+            if [ "$FUNCION" = true ] && [ "$R_FUNCION" = skipped ] && [ "$R_ESQUEMA" = failure ]; then
+              echo "> ⏭️ La Edge Function **no se ha desplegado** porque falló el esquema (la función depende de él). Sigue en su versión anterior."
+              echo
+            fi
+            [ -f "$RESUMEN" ] && cat "$RESUMEN"
+            echo "[Ver la ejecución completa]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          } > "$RUNNER_TEMP/final.md"
+          cat "$RUNNER_TEMP/final.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "base64=$(base64 -w0 "$RUNNER_TEMP/final.md")" >> "$GITHUB_OUTPUT"
+
+  sin-cambios:
+    name: Sin cambios en Supabase
+    needs: [tests, cambios]
+    if: needs.cambios.outputs.esquema != 'true' && needs.cambios.outputs.funcion != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "## 🚀 Despliegue a Supabase" >> "$GITHUB_STEP_SUMMARY"
+          echo "Sin cambios en \`schema.sql\` ni en la Edge Function: no hay nada que desplegar en Supabase. ✅" >> "$GITHUB_STEP_SUMMARY"
+
+  aviso:
+    name: Avisar del fallo (issue)
+    needs: [tests, cambios, desplegar]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write   # solo este trabajo, que NO tiene acceso a los secretos de Supabase
+    steps:
+      - name: Abrir una issue con el detalle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESUMEN_B64: ${{ needs.desplegar.outputs.resumen }}
+          R_TESTS: ${{ needs.tests.result }}
+          COMMIT: ${{ github.sha }}
+          ENLACE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "El despliegue automático a Supabase del commit \`${COMMIT:0:7}\` ha **fallado**."
+            echo
+            if [ "$R_TESTS" != "success" ]; then
+              echo "❌ **Los tests han fallado en \`main\`**: no se ha desplegado nada en Supabase (todo sigue en la versión anterior)."
+              echo
+            fi
+            if [ -n "$RESUMEN_B64" ]; then echo "$RESUMEN_B64" | base64 -d; else echo "[Ver la ejecución]($ENLACE)"; fi
+            echo
+            echo "---"
+            echo "Qué hacer: corrige el problema en una rama nueva → pull request → merge. El despliegue se repetirá solo."
+            echo "Cierra esta issue cuando esté resuelto."
+          } > cuerpo.md
+          gh issue create --title "🚨 Despliegue fallido (${COMMIT:0:7})" --body-file cuerpo.md

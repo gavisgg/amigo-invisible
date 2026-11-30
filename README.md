@@ -86,7 +86,7 @@ Esta guía explica cómo **montar toda la infraestructura desde cero**.
 | `package.json`, `dev/`                | Herramientas de desarrollo y tests (`npm run check`). No afectan a la web |
 | `config.js`                           | URL y clave **pública** de Supabase                               |
 | `vendor/supabase.js`                  | Librería oficial de Supabase, incluida en el repositorio                |
-| `supabase/schema.sql`                 | Base de datos: tablas, seguridad y funciones. Se puede volver a ejecutar |
+| `supabase/schema.sql`                 | Base de datos: tablas, seguridad y funciones. Se puede volver a ejecutar. Se despliega solo al hacer *merge* a `main` |
 | `supabase/functions/correos/index.ts` | Edge Function que prepara y envía los correos                           |
 | `supabase/apps-script/Codigo.gs`      | Código del "cartero" de Google Apps Script                              |
 | `.gitignore`                          | Evita que se suban `.env`, `*.key` y `clave_maestra.txt`           |
@@ -573,12 +573,12 @@ La primera vez se abrirá una ventana para iniciar sesión en GitHub.
 | Qué cambia                                                    | Qué hacer                                                                                                                 |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Archivos de la web (`src/`, `styles.css`, `index.html`…) | En una **rama**: `npm run check` → *commit* → *push* → **pull request** a `main` → *merge* cuando el check esté en verde (ver [12.1](#121-tests-y-protección-de-main)). GitHub Pages se actualiza en 1–2 min (recarga con `Ctrl + F5`) |
-| `supabase/schema.sql`                                        | Volver a ejecutarlo **entero** en el SQL Editor. No borra datos                                                      |
-| `supabase/functions/correos/index.ts`                        | Edge Functions → `correos` → **Code** → pegar → **Deploy**                                               |
-| `supabase/apps-script/Codigo.gs`                             | Pegar en Apps Script → guardar → **Gestionar implementaciones → ✏️ → Nueva versión**                          |
-| Un secreto de la Edge Function                                 | Cambiarlo en **Secrets** y **volver a desplegar** la función                                                  |
+| `supabase/schema.sql`                                        | **Automático** al hacer *merge* a `main` (ver [12.2](#122-despliegue-automático-a-supabase)). Antes, `npm run test:db` en tu PC |
+| `supabase/functions/correos/index.ts`                        | **Automático** al hacer *merge* a `main` (ver [12.2](#122-despliegue-automático-a-supabase))                    |
+| `supabase/apps-script/Codigo.gs`                             | **Manual:** pegar en Apps Script → guardar → **Gestionar implementaciones → ✏️ → Nueva versión**                          |
+| Un secreto de la Edge Function                                 | Cambiarlo en **Secrets** y volver a desplegar la función: **Actions → Despliegue → Run workflow** |
 
-> Orden recomendado cuando cambian varias cosas: **1) SQL → 2) Edge Function → 3) web**.
+> Si cambian varias cosas a la vez, el despliegue automático respeta el orden: **1) esquema → 2) Edge Function**. La web la publica GitHub Pages en paralelo.
 
 ### 12.1 Tests y protección de main
 
@@ -659,6 +659,53 @@ Las funciones auxiliares de los tests (crear usuarios falsos, "actuar como"…) 
 
   Con `null` actúas como visitante sin sesión, y con `'service_role'` como la Edge Function.
 - **Si cambias `schema.sql`**, ejecuta `npm run test:db` antes de subirlo: si un cambio abre un agujero de seguridad, lo detecta.
+
+### 12.2 Despliegue automático a Supabase
+
+Al hacer *merge* a `main` (es decir, con todos los tests en verde), el *workflow* **"Despliegue"** (`.github/workflows/despliegue.yml`):
+
+```
+1. Vuelve a pasar TODOS los tests sobre el código ya fusionado
+2. ¿Ha cambiado supabase/schema.sql? ¿Y supabase/functions/correos/?
+3. Esquema  → verificacion_antes.sql + schema.sql + verificacion.sql en UNA transacción
+              ❌ falla algo → se deshace TODO: la base de datos queda en la versión anterior
+4. Función  → guarda la versión desplegada → despliega la nueva → prueba de salud
+              ❌ falla algo → vuelve a desplegar la versión anterior y la comprueba
+5. Resumen en la ejecución · si algo falla: avisos en el commit + correo de GitHub + issue "🚨 Despliegue fallido"
+```
+
+**Red de seguridad del esquema** (`dev/db/verificacion.sql`). Se ejecuta **antes de confirmar** los cambios y, si algo no cuadra, se deshace todo. Comprueba que:
+- todas las tablas tienen RLS;
+- sin sesión no se accede a ninguna tabla y solo funcionan las 4 funciones públicas;
+- las funciones internas no están al alcance de la web;
+- existen todas las funciones y el trigger de registro;
+- nadie puede leer tokens ni la clave maestra, ni hacerse admin;
+- **no se ha perdido ningún dato**.
+
+`npm run test:db` también prueba que esta red funciona: pasa con el esquema correcto, detecta esquemas saboteados y deja la base de datos intacta.
+
+**Prueba de salud de la función:** una llamada con una acción inventada debe responder `400 · "Acción no válida"`. Demuestra que arranca y responde, **sin enviar correos**.
+
+**Reglas para `schema.sql`** (el test `despliegue` las comprueba en cada *pull request*):
+- **Nunca destructivo:** nada de `drop table` / `column` / `schema` / `function`, `truncate`, `delete` sin `where`, ni renombrar tablas. Los cambios solo **añaden**, así una versión anterior de la Edge Function sigue funcionando con el esquema nuevo.
+- **Idempotente:** `create table if not exists`, `create or replace function`, `add column if not exists`, `drop policy if exists` + `create policy`…
+- **Si añades una función**, añádela también a la lista `necesarias` de `dev/db/verificacion.sql`; si no, el test lo indica.
+
+**Configuración** (una vez). *Settings → Environments → **`produccion`***:
+- **Deployment branches:** solo `main`.
+- **Secretos:**
+
+  | Secreto | Qué es |
+  |---|---|
+  | `SUPABASE_ACCESS_TOKEN` | Token de https://supabase.com/dashboard/account/tokens (para desplegar la función) |
+  | `SUPABASE_DB_URL` | URI del **Session pooler** con la contraseña de la base de datos (*Connect → Direct → Session pooler*). La conexión directa no sirve: GitHub no tiene IPv6 |
+  | `SUPABASE_PROJECT_REF` | El `<PROJECT_REF>` de la URL del proyecto |
+
+- **Opcional:** *Required reviewers* → tú, para aprobar cada despliegue con un clic.
+
+**Redesplegar todo a mano:** *Actions → Despliegue → Run workflow*.
+
+**Si falla:** lee el resumen de la ejecución o la *issue*, que indican la línea, el error y si la vuelta atrás funcionó. Después corrige en una rama → *pull request* → *merge*.
 
 ---
 

@@ -13,16 +13,17 @@ name: Tests
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+  # El workflow "Despliegue" lo reutiliza para volver a pasar los tests antes de desplegar
+  workflow_call:
 
 permissions:
   contents: read
 
-# Si se hace push otra vez a la misma rama, se cancela la ejecución anterior
+# Si se hace push otra vez a la misma pull request, se cancela la ejecución anterior.
+# (Cuando lo llama "Despliegue", su propio bloqueo de concurrencia es el que manda.)
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   calidad:
@@ -44,7 +45,7 @@ jobs:
       - name: Instalar herramientas (versiones exactas de package-lock.json)
         run: npm ci
 
-      - name: Tipos + lint + tests
+      - name: Tipos + Edge Function (deno check) + lint + tests
         run: npm run check
 
   base-de-datos:
