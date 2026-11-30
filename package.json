@@ -11,13 +11,15 @@
     "test": "vitest run --config dev/vitest.config.js",
     "test:watch": "vitest --config dev/vitest.config.js",
     "lint": "eslint --config dev/eslint.config.js src dev",
-    "typecheck": "tsc -p src/jsconfig.json"
+    "typecheck": "tsc -p src/jsconfig.json",
+    "test:db": "node dev/scripts/test-db.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.16.0",
     "globals": "^17.14.0",
     "happy-dom": "^21.0.4",
+    "supabase": "^3.4.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

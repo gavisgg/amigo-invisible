@@ -599,8 +599,9 @@ rama nueva → cambios → npm run check (en tu PC) → commit → push
 | `npm run test:watch` | Tests que se repiten al guardar un archivo |
 | `npm run lint` | Solo ESLint (errores comunes de código) |
 | `npm run typecheck` | Solo la comprobación de tipos (archivos con `// @ts-check`) |
+| `npm run test:db` | **Seguridad de la base de datos** (pgTAP) sobre un Supabase **local** en Docker. Necesita **Docker Desktop abierto**. Tarda ~1 min (la primera vez 3–5 min, porque descarga las imágenes) y **detiene el Supabase local al acabar** |
 
-**Qué comprueban los tests** (`dev/tests/unit/`). Supabase está **simulado**: nunca se conectan a tu proyecto real.
+**Qué comprueban los tests de la web** (`dev/tests/unit/`). Supabase está **simulado**: nunca se conectan a tu proyecto real.
 
 | Test | Comprueba |
 |---|---|
@@ -612,15 +613,36 @@ rama nueva → cambios → npm run check (en tu PC) → commit → push
 | `escapado` | **Seguridad (XSS):** nombres, descripciones o correos maliciosos nunca se convierten en HTML |
 | `estructura` | Las reglas de arquitectura de la sección 2.1 (dependencias en un solo sentido, Supabase solo desde `api/`) |
 
+**Qué comprueban los tests de la base de datos** (`supabase/tests/`, con `npm run test:db`)
+
+Se ejecutan sobre un Supabase **local y desechable**, con tu `supabase/schema.sql` **tal cual** y usuarios falsos. Cada comprobación se hace **"como" un usuario concreto** (anónimo, normal, creador o super admin), así que las reglas RLS se comportan igual que en producción. **Tu Supabase real no se toca nunca**: el script se niega a funcionar con una base de datos que no sea local y no usa ningún secreto.
+
+| Archivo | Comprueba |
+|---|---|
+| `01_anonimo` | Sin sesión no se lee **ninguna tabla** y solo funcionan las 4 funciones públicas |
+| `02_sorteo_secreto` ⭐ | Cada uno ve **solo su asignación**; el creador tampoco lee la tabla y solo puede consultar con `consultar_sorteo`; alguien de fuera no ve nada del grupo |
+| `03_sorteo` | El sorteo forma **un único círculo** (probado con 3, 4 y 7 personas y 30 repeticiones), mínimo 3 personas y se repite al añadir o quitar a alguien |
+| `04_admin` ⭐ | Nadie se hace admin ni usa funciones de admin sin serlo. El fichero de admin caducado, ya usado, para otro username o manipulado se rechaza |
+| `05_editar_grupo` | Solo el creador y el admin editan, y **el sorteo no cambia** |
+| `06_invitaciones` | Contactos en los dos sentidos, códigos reutilizables y renovables, tabla ilegible y sin contactos con desconocidos |
+| `07_correos` ⭐ | Nadie ve los códigos secretos, la confirmación es de un solo uso y caduca, y se respetan los límites anti-abuso |
+| `08_chat` | Solo los miembros leen y escriben, y nadie escribe en nombre de otro ni edita o borra mensajes |
+
+Las funciones auxiliares de los tests (crear usuarios falsos, "actuar como"…) están en `dev/db/ayudantes.sql` y **solo existen en el Supabase local**.
+
 **El cerrojo en GitHub**
-- **Workflow:** `.github/workflows/tests.yml` ejecuta `npm ci` + `npm run check` en cada *pull request* y en cada *push* a `main`. Tiene permisos de solo lectura, no usa secretos y no se conecta a Supabase.
+- **Workflow:** `.github/workflows/tests.yml` tiene dos trabajos en paralelo en cada *pull request* y en cada *push* a `main`:
+  - **`Calidad (tipos, lint y tests)`:** `npm run check`.
+  - **`Seguridad base de datos (pgTAP)`:** `npm run test:db`, con un Supabase local dentro del propio servidor de GitHub.
+
+  Los dos tienen permisos de solo lectura, no usan secretos y no se conectan a tu Supabase.
 - **Regla de protección** (*Settings → Rules → Rulesets → "Proteger main"*). Si montas el proyecto desde cero, créala **después** de que el check se haya ejecutado una vez, en la primera *pull request*:
   - **Enforcement:** *Active*.
   - **Bypass list:** vacía.
   - **Target:** *Include default branch*.
   - ✅ *Restrict deletions* · ✅ *Block force pushes*.
   - ✅ *Require a pull request before merging*, con **Required approvals: 0**. Si trabajas solo, con 1 te bloquearías.
-  - ✅ *Require status checks to pass* → añadir **`Calidad (tipos, lint y tests)`** y marcar *Require branches to be up to date*.
+  - ✅ *Require status checks to pass* → añadir **`Calidad (tipos, lint y tests)`** y **`Seguridad base de datos (pgTAP)`**, y marcar *Require branches to be up to date*.
 - **Emergencia:** para saltarte la regla puntualmente, ponla en *Disabled* y vuelve a activarla después.
 
 **Si un check falla**
@@ -628,7 +650,15 @@ rama nueva → cambios → npm run check (en tu PC) → commit → push
 2. Reprodúcelo en tu PC con `npm ci && npm run check`, que instala exactamente las mismas versiones que GitHub.
 3. Corrige, haz *commit* y *push* a la misma rama: el check se repite solo.
 
-**Añadir un test:** crea `dev/tests/unit/<nombre>.test.js` (Vitest). Tienes `document` y `localStorage` simulados, y las utilidades `leer()`, `archivosJs()` y `montar()` en `dev/tests/utils.js`.
+**Añadir un test**
+- **De la web:** crea `dev/tests/unit/<nombre>.test.js` (Vitest). Tienes `document` y `localStorage` simulados, y las utilidades `leer()`, `archivosJs()` y `montar()` en `dev/tests/utils.js`.
+- **De la base de datos:** crea `supabase/tests/NN_<nombre>.test.sql`, copiando la estructura de uno existente (`begin;` … `select no_plan();` … `select * from finish(); rollback;`). Para comprobar como un usuario usa:
+  - `tests.crear_usuario('ana')` y `tests.crear_grupo('ana', array['beto','carla'], 'Nombre')`;
+  - `tests.ejecutar_como('ana', 'sentencia')`, que devuelve `'ok'` o `'CÓDIGO: error'`;
+  - `tests.contar_como(...)` y `tests.valor_como(...)`.
+
+  Con `null` actúas como visitante sin sesión, y con `'service_role'` como la Edge Function.
+- **Si cambias `schema.sql`**, ejecuta `npm run test:db` antes de subirlo: si un cambio abre un agujero de seguridad, lo detecta.
 
 ---
 
