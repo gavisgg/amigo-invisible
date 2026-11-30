@@ -337,6 +337,47 @@ begin
   end loop;
 end $$;
 
+-- Consultar el sorteo bajo demanda (super admin o creador del grupo).
+--   p_modo = 'regala' -> ¿a quién le regala p_user?
+--   p_modo = 'recibe' -> ¿quién le regala a p_user?
+--   p_modo = 'todo'   -> tabla completa (p_user se ignora)
+-- Devuelve SOLO las parejas pedidas, para que no haya spoilers en el navegador.
+create or replace function public.consultar_sorteo(p_group uuid, p_user uuid, p_modo text)
+returns table (giver_id uuid, receiver_id uuid)
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  uid     uuid := auth.uid();
+  creador uuid;
+begin
+  if uid is null then raise exception 'No has iniciado sesión'; end if;
+
+  select g.created_by into creador from public.groups g where g.id = p_group;
+  if not found or not (public.es_admin() or creador = uid) then
+    raise exception 'Solo el creador del grupo o el super admin pueden consultar el sorteo';
+  end if;
+
+  if p_modo is null or p_modo not in ('regala', 'recibe', 'todo') then
+    raise exception 'Tipo de consulta no válido';
+  end if;
+
+  if not exists (select 1 from public.assignments a where a.group_id = p_group) then
+    raise exception 'Este grupo no tiene sorteo';
+  end if;
+
+  if p_modo <> 'todo' and not exists (
+       select 1 from public.group_members m where m.group_id = p_group and m.user_id = p_user) then
+    raise exception 'Esa persona no participa en este grupo';
+  end if;
+
+  return query
+    select a.giver_id, a.receiver_id
+    from public.assignments a
+    where a.group_id = p_group
+      and (p_modo = 'todo'
+           or (p_modo = 'regala' and a.giver_id = p_user)
+           or (p_modo = 'recibe' and a.receiver_id = p_user));
+end $$;
+
 -- ---------------------------------------------------------------------
 -- 7. REGISTRO: USERNAME LIBRE Y FICHERO DE SUPER ADMIN
 -- ---------------------------------------------------------------------
@@ -426,6 +467,7 @@ grant execute on function public.admin_add_member(uuid, uuid)  to authenticated;
 grant execute on function public.admin_remove_member(uuid, uuid) to authenticated;
 grant execute on function public.admin_eliminar_grupo(uuid)    to authenticated;
 grant execute on function public.admin_eliminar_usuario(uuid)  to authenticated;
+grant execute on function public.consultar_sorteo(uuid, uuid, text) to authenticated;
 grant execute on function public.reclamar_admin(text)          to authenticated;
 grant execute on function public.username_disponible(text)     to anon, authenticated;
 grant execute on function public.verificar_token_admin(text, text) to anon, authenticated;
