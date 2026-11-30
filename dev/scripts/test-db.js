@@ -94,8 +94,14 @@ function psqlLocal(sql) {
   return { ok: r.status === 0, salida: `${r.stdout}${r.stderr}` };
 }
 const leerSql = (ruta) => readFileSync(join(RAIZ, ruta), 'utf8');
-const despliegue = (sabotaje = '') =>
-  [sabotaje, leerSql('dev/db/verificacion_antes.sql'), leerSql('supabase/schema.sql'), leerSql('dev/db/verificacion.sql')].join('\n');
+/**
+ * Monta un despliegue igual que el de producción. El sabotaje (opcional) se mete JUSTO DESPUÉS de
+ * schema.sql y antes de la verificación: así simula un schema.sql defectuoso.
+ * (Si fuera antes, el propio schema.sql lo corregiría, p. ej. volviendo a activar el RLS.)
+ */
+const despliegue = (sabotajeTrasEsquema = '') =>
+  [leerSql('dev/db/verificacion_antes.sql'), leerSql('supabase/schema.sql'), sabotajeTrasEsquema,
+    leerSql('dev/db/verificacion.sql')].join('\n');
 
 console.log('\n🛡️  Probando la red de seguridad del despliegue…');
 const comprobaciones = [
@@ -103,7 +109,7 @@ const comprobaciones = [
   { nombre: 'detecta una tabla SIN RLS', debeFallar: true, motivo: 'NO tiene RLS',
     sql: despliegue('alter table public.contacts disable row level security;') },
   { nombre: 'detecta acceso SIN SESIÓN a una tabla', debeFallar: true, motivo: 'anon',
-    sql: [despliegue(), 'grant select on public.messages to anon;', leerSql('dev/db/verificacion.sql')].join('\n') },
+    sql: despliegue('grant select on public.messages to anon;') },
   { nombre: 'detecta PÉRDIDA DE DATOS', debeFallar: true, motivo: 'se habrían perdido datos',
     sql: [`select tests.crear_usuario('verificacion');`, leerSql('dev/db/verificacion_antes.sql'),
       `delete from auth.users where email like 'verificacion@%';`, leerSql('supabase/schema.sql'),
