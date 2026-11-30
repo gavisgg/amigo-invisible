@@ -1,23 +1,23 @@
 // =====================================================================
 //  Edge Function "correos" – Amigo Invisible
-//  Envía, desde Gmail:
+//  Prepara y manda (a través del "cartero" de Google Apps Script):
 //    - el correo de CONFIRMACIÓN del correo del usuario (accion: "verificar")
 //    - el correo de RECUPERAR CONTRASEÑA            (accion: "recuperar")
 //
 //  Secrets necesarios (Edge Functions → Secrets):
-//    SMTP_USER  → la cuenta de Gmail
-//    SMTP_PASS  → la contraseña de aplicación de Gmail (sin espacios)
-//    SITE_URL   → https://gavisgg.github.io/amigo-invisible/
+//    APPS_SCRIPT_URL    → URL de la aplicación web de Apps Script (acaba en /exec)
+//    APPS_SCRIPT_TOKEN  → la misma clave que la propiedad TOKEN del Apps Script
+//    SITE_URL           → https://gavisgg.github.io/amigo-invisible/
 //  SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY ya vienen de serie.
 //
 //  Importante: desplegar con "Verify JWT" DESACTIVADO
 //  (recuperar contraseña se usa sin sesión; la función comprueba la sesión
 //  ella misma cuando hace falta).
 //  Este archivo NO contiene secretos: se puede subir a GitHub.
+//  El código del Apps Script está en supabase/apps-script/Codigo.gs
 // =====================================================================
 // Versión fija: con "@2" a secas se intenta usar la última, y puede fallar al desplegar
 import { createClient } from 'npm:@supabase/supabase-js@2.49.4';
-import nodemailer from 'npm:nodemailer@6.9.16';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -27,8 +27,16 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
-const SITE_URL = (Deno.env.get('SITE_URL') ?? '').replace(/\/?$/, '/');
-const SMTP_USER = Deno.env.get('SMTP_USER') ?? '';
+// Limpia los secretos: espacios, saltos de línea y comillas que se cuelan al pegarlos
+const limpiar = (v: string | undefined) => (v ?? '').trim().replace(/^["']+|["']+$/g, '').trim();
+
+const SITE_URL = limpiar(Deno.env.get('SITE_URL')).replace(/\/?$/, '/');
+const APPS_SCRIPT_URL = limpiar(Deno.env.get('APPS_SCRIPT_URL'));
+const APPS_SCRIPT_TOKEN = limpiar(Deno.env.get('APPS_SCRIPT_TOKEN'));
+
+// Diagnóstico en los Logs (no revela la clave, solo su longitud)
+console.log(`[correos] APPS_SCRIPT_URL ${APPS_SCRIPT_URL.endsWith('/exec') ? 'OK (/exec)' : `⚠️ "${APPS_SCRIPT_URL}" (debería acabar en /exec)`}` +
+  ` | APPS_SCRIPT_TOKEN: ${APPS_SCRIPT_TOKEN.length} caracteres | SITE_URL="${SITE_URL}"`);
 
 const admin = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -36,13 +44,22 @@ const admin = createClient(
   { auth: { persistSession: false, autoRefreshToken: false } },
 );
 
-// Gmail por SMTP con TLS (puerto 465; Supabase bloquea el 25 y el 587)
-const mailer = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 465,
-  secure: true,
-  auth: { user: SMTP_USER, pass: Deno.env.get('SMTP_PASS') ?? '' },
-});
+// Pide al Apps Script que envíe el correo desde la cuenta de Gmail del amigo invisible
+async function cartero(correo: { to: string; subject: string; text: string; html: string; fromName: string }) {
+  const res = await fetch(APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...correo, token: APPS_SCRIPT_TOKEN }),
+    redirect: 'follow', // Apps Script responde con una redirección a la respuesta real
+  });
+  const texto = await res.text();
+  let r: { ok?: boolean; error?: string; restantesHoy?: number };
+  try { r = JSON.parse(texto); } catch {
+    throw new Error(`Apps Script no devolvió JSON (HTTP ${res.status}). ¿URL correcta y acceso "Cualquier usuario"? Respuesta: ${texto.slice(0, 200)}`);
+  }
+  if (!r.ok) throw new Error(`Apps Script: ${r.error ?? 'error desconocido'}`);
+  console.log(`[correos] enviado a ${correo.to} (quedan hoy: ${r.restantesHoy ?? '?'})`);
+}
 
 type Lang = 'es' | 'en' | 'de';
 const TEXTOS: Record<Lang, Record<string, string>> = {
@@ -118,7 +135,7 @@ async function enviar(to: string, T: Record<string, string>, tipo: 'verif' | 're
     </table>
   </td></tr></table></body></html>`;
   const texto = `${T[tipo + 'Titulo']}\n\n${rellenar(T[tipo + 'Texto'], vars)}\n\n${enlace}\n\n${T[tipo + 'Pie']}`;
-  await mailer.sendMail({ from: `"${T.app}" <${SMTP_USER}>`, to, subject: T[tipo + 'Asunto'], text: texto, html });
+  await cartero({ to, subject: T[tipo + 'Asunto'], text: texto, html, fromName: T.app });
 }
 
 Deno.serve(async (req) => {
