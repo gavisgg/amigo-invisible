@@ -5,6 +5,15 @@
   const cfg = window.APP_CONFIG;
   const I18N = window.I18N;
   const t = I18N.t;
+  // Enlace de "recuperar contraseña": hay que leerlo ANTES de crear el cliente,
+  // porque Supabase lo procesa y limpia la URL al arrancar.
+  const hashInicial = location.hash;
+  const vieneDeRecuperacion = /[#&]type=recovery/.test(hashInicial);
+  const errorEnlace = (() => {
+    const m = hashInicial.match(/error_description=([^&]+)/);
+    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : null;
+  })();
+
   const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
 
   const $app = document.getElementById('app');
@@ -12,8 +21,10 @@
   const $modalRoot = document.getElementById('modal-root');
   const $toast = document.getElementById('toast');
 
-  const state = { session: null, me: null, channel: null };
+  // email: { email, verificado } o null si el usuario no tiene correo registrado
+  const state = { session: null, me: null, email: null, channel: null };
   const USERNAME_RE = /^[a-z0-9_.-]{3,20}$/;
+  const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
   // ------------------------------------------------------------------
   // Utilidades
@@ -133,6 +144,27 @@
       throw new Error(t('err.accountGone'));
     }
     state.me = data;
+    await cargarMiEmail();
+  }
+
+  async function cargarMiEmail() {
+    const { data, error } = await sb.from('user_emails').select('email, verificado')
+      .eq('user_id', state.me.id).maybeSingle();
+    state.email = error ? state.email : (data || null);
+  }
+
+  // Llama a la Edge Function "correos" y devuelve el mensaje de error real si falla
+  async function invocarCorreos(body) {
+    const { data, error } = await sb.functions.invoke('correos', {
+      body: { ...body, lang: I18N.lang, base: location.origin + location.pathname },
+    });
+    if (error) {
+      let msg = error.message;
+      try { const b = await error.context.json(); if (b && b.error) msg = b.error; } catch (_) { /* nada */ }
+      if (/Failed to send a request|Failed to fetch|not found/i.test(msg)) msg = t('err.functions');
+      throw new Error(msg);
+    }
+    return data;
   }
 
   function renderTopbar() {
@@ -145,14 +177,82 @@
       <nav class="nav">
         <a href="#/" class="${!h.startsWith('#/admin') ? 'active' : ''}">${t('nav.myGroups')}</a>
         ${me.is_admin ? `<a href="#/admin" class="${h.startsWith('#/admin') ? 'active' : ''}">${t('nav.admin')}</a>` : ''}
-        <span class="who">${esc(me.nombre)} · @${esc(me.username)}${me.is_admin ? ' <span class="pill admin">admin</span>' : ''}</span>
+        <button class="who who-btn" id="btn-cuenta" title="${t('email.modalTitle')}">${esc(me.nombre)} · @${esc(me.username)}${me.is_admin ? ' <span class="pill admin">admin</span>' : ''}</button>
         ${selectorIdioma()}
         <button class="btn-secondary btn-sm" id="btn-logout">${t('nav.logout')}</button>
-      </nav></div>`;
+      </nav></div>
+      ${bannerEmail()}`;
     $topbar.querySelector('#btn-logout').addEventListener('click', async () => {
       await sb.auth.signOut();
-      state.session = null; state.me = null;
+      state.session = null; state.me = null; state.email = null;
       navegar('#/login');
+    });
+    $topbar.querySelector('#btn-cuenta').addEventListener('click', () => modalMiCorreo());
+    $topbar.querySelectorAll('[data-email-accion]').forEach((b) => b.addEventListener('click', async () => {
+      if (b.dataset.emailAccion !== 'reenviar') return modalMiCorreo();
+      setBusy(b, true, '…');
+      try {
+        await invocarCorreos({ accion: 'verificar' });
+        toast(t('email.sent', { email: state.email.email }));
+      } catch (e) { toast(errMsg(e), 'error'); }
+      setBusy(b, false);
+    }));
+  }
+
+  // Franja de aviso bajo la barra superior: sin correo / correo sin confirmar
+  function bannerEmail() {
+    if (!state.email) {
+      return `<div class="email-banner missing"><div class="email-banner-inner">
+        <span>${t('email.bannerMissing')}</span>
+        <button class="btn-primary btn-sm" data-email-accion="registrar">${t('email.add')}</button></div></div>`;
+    }
+    if (!state.email.verificado) {
+      return `<div class="email-banner"><div class="email-banner-inner">
+        <span>${t('email.bannerUnverified', { email: `<b>${esc(state.email.email)}</b>` })}</span>
+        <span class="email-banner-actions">
+          <button class="btn-secondary btn-sm" data-email-accion="reenviar">${t('email.resend')}</button>
+          <button class="btn-secondary btn-sm" data-email-accion="cambiar">${t('email.change')}</button>
+        </span></div></div>`;
+    }
+    return '';
+  }
+
+  // Ventana "Mi correo": ver estado, registrar o cambiar el correo
+  function modalMiCorreo() {
+    const e = state.email;
+    const estado = !e ? `<span class="muted">${t('email.none')}</span>`
+      : `<b>${esc(e.email)}</b> ${e.verificado ? `<span class="tag-ok">${t('email.verified')}</span>` : `<span class="pill past">${t('email.unverified')}</span>`}`;
+    const modal = openModal(`
+      <h2>${t('email.modalTitle')}</h2>
+      <p class="small">${t('email.current')}: ${estado}</p>
+      <form id="f-email" novalidate>
+        <label for="m-email">${t('email.label')}</label>
+        <input id="m-email" name="email" type="email" maxlength="254" autocomplete="email" value="${e ? esc(e.email) : ''}" required>
+        <div class="help">${t('email.help')}</div>
+        <p class="form-error" hidden></p>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" data-close>${t('common.cancel')}</button>
+          <button type="submit" class="btn-primary">${t('email.save')}</button>
+        </div>
+      </form>`);
+    const f = modal.querySelector('#f-email');
+    f.email.focus();
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      showFormError(f, '');
+      const email = f.email.value.trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) return showFormError(f, t('email.errInvalid'));
+      const btn = f.querySelector('button[type=submit]');
+      setBusy(btn, true);
+      const { error } = await sb.rpc('guardar_email', { p_email: email });
+      if (error) { setBusy(btn, false); return showFormError(f, errMsg(error)); }
+      await cargarMiEmail();
+      if (state.email && !state.email.verificado) {
+        try { await invocarCorreos({ accion: 'verificar' }); toast(t('email.sent', { email })); }
+        catch (err) { toast(t('email.sendFailed', { msg: errMsg(err) }), 'error'); }
+      }
+      closeModal();
+      renderTopbar();
     });
   }
 
@@ -191,12 +291,24 @@
     const inv = new URLSearchParams(qs || '').get('inv');
     if (inv && /^[a-f0-9]{6,64}$/i.test(inv)) invPendiente.set(inv.toLowerCase());
     try {
+      // Rutas que funcionan con o sin sesión
+      if (h === '/verificar') {
+        if (state.session && !state.me) await cargarPerfil();
+        renderTopbar();
+        return await viewVerificar(new URLSearchParams(qs || '').get('token'));
+      }
+      if (h === '/nueva-password') {
+        renderTopbar();
+        return viewNuevaPassword();
+      }
       if (!state.session) {
         renderTopbar();
+        if (h === '/recuperar') return viewRecuperar();
         return h === '/registro' ? viewRegistro() : viewLogin();
       }
       if (!state.me) await cargarPerfil();
       renderTopbar();
+      if (h === '/recuperar') { location.hash = '#/'; return; }
       if (h === '/login' || h === '/registro') { location.hash = '#/'; return; }
       if (h.startsWith('/grupo/')) return await viewGrupo(h.split('/')[2]);
       if (h === '/admin') {
@@ -215,8 +327,9 @@
 
   sb.auth.onAuthStateChange((event, session) => {
     // No hacer llamadas a Supabase aquí dentro (recomendación de supabase-js)
-    if (event === 'SIGNED_OUT') { state.session = null; state.me = null; }
+    if (event === 'SIGNED_OUT') { state.session = null; state.me = null; state.email = null; }
     else if (session) { state.session = session; }
+    if (event === 'PASSWORD_RECOVERY') state.recuperando = true;
   });
 
   // ------------------------------------------------------------------
@@ -265,6 +378,7 @@
       <input id="l-pass" name="password" type="password" autocomplete="current-password" required>
       <p class="form-error" ${mensaje ? '' : 'hidden'}>${esc(mensaje)}</p>
       <button class="btn-primary btn-block" style="margin-top:1.25rem">${t('auth.enter')}</button>
+      <p class="small" style="text-align:center;margin:1rem 0 0"><a href="#/recuperar">${t('forgot.link')}</a></p>
     </form>`);
 
     const f = document.getElementById('f-login');
@@ -297,6 +411,9 @@
       <label for="r-user">${t('auth.username')}</label>
       <input id="r-user" name="username" type="text" maxlength="20" autocomplete="username" autocapitalize="none" required>
       <div class="help">${t('auth.usernameHelp')}</div>
+      <label for="r-email">${t('email.label')}</label>
+      <input id="r-email" name="email" type="email" maxlength="254" autocomplete="email" required>
+      <div class="help">${t('email.help')}</div>
       <label for="r-pass">${t('auth.password')}</label>
       <input id="r-pass" name="password" type="password" autocomplete="new-password" required>
       <div class="help">${t('auth.passwordHelp')}</div>
@@ -329,6 +446,8 @@
 
       if (!nombre) return showFormError(f, t('auth.errName'));
       if (!USERNAME_RE.test(username)) return showFormError(f, t('auth.errUsername'));
+      const emailReal = f.email.value.trim().toLowerCase();
+      if (!EMAIL_RE.test(emailReal) || emailReal.length > 254) return showFormError(f, t('email.errInvalid'));
       if (password.length < 8) return showFormError(f, t('auth.errPassLen'));
       if (password !== f.password2.value) return showFormError(f, t('auth.errPassMatch'));
 
@@ -354,7 +473,8 @@
 
         // Si viene de un enlace de invitación, el servidor crea los contactos al registrarse
         const invitacion = invPendiente.get();
-        const metadata = { username, nombre };
+        // email_real: el correo de verdad (el de inicio de sesión sigue siendo el interno)
+        const metadata = { username, nombre, email_real: emailReal };
         if (invitacion) metadata.invitacion = invitacion;
 
         const { data, error } = await sb.auth.signUp({
@@ -377,12 +497,118 @@
         } else {
           toast(t('auth.welcome'));
         }
+
+        // Correo de confirmación (si falla, la cuenta ya está creada y se puede reenviar después)
+        try {
+          await invocarCorreos({ accion: 'verificar' });
+          setTimeout(() => toast(t('email.sent', { email: emailReal })), 4200);
+        } catch (err) {
+          setTimeout(() => toast(t('email.sendFailed', { msg: errMsg(err) }), 'error'), 4200);
+        }
         navegar('#/');
       } catch (err) {
         showFormError(f, errMsg(err));
       } finally {
         setBusy(btn, false);
       }
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Correo: confirmar, recuperar contraseña y nueva contraseña
+  // ------------------------------------------------------------------
+  // Tarjeta sencilla centrada (para pantallas sin barra superior)
+  function tarjetaSimple(titulo, cuerpo) {
+    $app.innerHTML = `<section class="auth">
+      <div class="auth-lang">${selectorIdioma()}</div>
+      <div class="auth-hero"><div class="logo">🎁</div><h1>${t('app.title')}</h1></div>
+      <div class="card"><h2>${titulo}</h2>${cuerpo}</div></section>`;
+  }
+
+  // Enlace del correo de confirmación: #/verificar?token=...
+  async function viewVerificar(token) {
+    setTitle(t('verify.title'));
+    const destino = state.session ? '#/' : '#/login';
+    const pintar = (html) => {
+      const cuerpo = `${html}<a href="${destino}" class="btn btn-primary btn-block" style="margin-top:1rem;text-align:center">${t('verify.continue')}</a>`;
+      if (state.session) $app.innerHTML = `<div class="card" style="max-width:480px;margin:2rem auto"><h2>${t('verify.title')}</h2>${cuerpo}</div>`;
+      else tarjetaSimple(t('verify.title'), cuerpo);
+    };
+    pintar(`<p class="muted">${t('verify.checking')}</p>`);
+    const { error } = await sb.rpc('confirmar_email', { p_token: token || '' });
+    if (error) return pintar(`<p class="form-error">${esc(errMsg(error))}</p>`);
+    if (state.session) { await cargarMiEmail(); renderTopbar(); }
+    pintar(`<p>${t('verify.ok')}</p>`);
+  }
+
+  // "¿Has olvidado tu contraseña?"
+  function viewRecuperar() {
+    setTitle(t('forgot.title'));
+    tarjetaSimple(t('forgot.title'), `<form id="f-recuperar" novalidate>
+      <p class="muted small">${t('forgot.intro')}</p>
+      <label for="rc-user">${t('auth.username')}</label>
+      <input id="rc-user" name="username" type="text" autocomplete="username" autocapitalize="none" required>
+      <p class="form-error" hidden></p>
+      <div id="rc-ok" class="inv-banner" hidden></div>
+      <button class="btn-primary btn-block" style="margin-top:1.25rem">${t('forgot.send')}</button>
+      <p class="help" style="margin-top:.75rem">${t('forgot.noEmail')}</p>
+      <p class="small" style="text-align:center;margin:1rem 0 0"><a href="#/login">${t('forgot.back')}</a></p>
+    </form>`);
+    const f = document.getElementById('f-recuperar');
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showFormError(f, '');
+      const username = f.username.value.trim().toLowerCase();
+      if (!USERNAME_RE.test(username)) return showFormError(f, t('auth.errUsername'));
+      const btn = f.querySelector('button');
+      setBusy(btn, true, t('forgot.sending'));
+      try {
+        await invocarCorreos({ accion: 'recuperar', username });
+        const ok = document.getElementById('rc-ok');
+        ok.textContent = t('forgot.done');
+        ok.hidden = false;
+      } catch (err) {
+        showFormError(f, errMsg(err));
+      } finally {
+        setBusy(btn, false);
+      }
+    });
+  }
+
+  // Al abrir el enlace del correo de recuperación: elegir contraseña nueva
+  function viewNuevaPassword() {
+    setTitle(t('newpass.title'));
+    if (!state.session || state.enlaceCaducado) {
+      state.enlaceCaducado = false;
+      tarjetaSimple(t('newpass.title'), `<p class="form-error">${t('newpass.expired')}</p>
+        <a href="#/recuperar" class="btn btn-primary btn-block" style="margin-top:1rem;text-align:center">${t('forgot.title')}</a>`);
+      return;
+    }
+    tarjetaSimple(t('newpass.title'), `<form id="f-newpass" novalidate>
+      <label for="np-pass">${t('auth.password')}</label>
+      <input id="np-pass" name="password" type="password" autocomplete="new-password" required>
+      <div class="help">${t('auth.passwordHelp')}</div>
+      <label for="np-pass2">${t('auth.password2')}</label>
+      <input id="np-pass2" name="password2" type="password" autocomplete="new-password" required>
+      <p class="form-error" hidden></p>
+      <button class="btn-primary btn-block" style="margin-top:1.25rem">${t('newpass.save')}</button>
+    </form>`);
+    const f = document.getElementById('f-newpass');
+    f.password.focus();
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showFormError(f, '');
+      if (f.password.value.length < 8) return showFormError(f, t('auth.errPassLen'));
+      if (f.password.value !== f.password2.value) return showFormError(f, t('auth.errPassMatch'));
+      const btn = f.querySelector('button');
+      setBusy(btn, true);
+      const { error } = await sb.auth.updateUser({ password: f.password.value });
+      setBusy(btn, false);
+      if (error) return showFormError(f, errMsg(error));
+      state.recuperando = false;
+      state.me = null;
+      toast(t('newpass.done'));
+      navegar('#/');
     });
   }
 
@@ -960,14 +1186,23 @@
     setTitle(t('nav.admin'));
     $app.innerHTML = loading();
     const me = state.me;
-    const [pRes, gRes, mRes] = await Promise.all([
+    const [pRes, gRes, mRes, eRes] = await Promise.all([
       sb.from('profiles').select('*').order('created_at'),
       sb.from('groups').select('*'),
       sb.from('group_members').select('group_id, user_id'),
+      sb.from('user_emails').select('user_id, email, verificado'),
     ]);
     for (const r of [pRes, gRes, mRes]) if (r.error) throw r.error;
 
     const usuarios = pRes.data;
+    // Si la tabla de correos aún no existe (SQL sin actualizar), el panel funciona igual
+    const correos = new Map((eRes.error ? [] : eRes.data).map((e) => [e.user_id, e]));
+    const celdaCorreo = (uid) => {
+      const e = correos.get(uid);
+      if (!e) return `<span class="muted small">${t('email.none')}</span>`;
+      return `${esc(e.email)} ${e.verificado ? `<span class="tag-ok" title="${t('email.verified')}">✓</span>`
+        : `<span class="pill past">${t('email.unverified')}</span>`}`;
+    };
     const grupos = ordenarGrupos(gRes.data);
     const porUsuario = {}, porGrupo = {};
     mRes.data.forEach((r) => {
@@ -988,11 +1223,12 @@
           <div class="section-title"><h2>${t('admin.users')}</h2></div>
           <input type="search" id="buscar-user" placeholder="${t('admin.searchUser')}" style="margin-bottom:.5rem">
           <div class="table-wrap"><table>
-            <thead><tr><th>${t('auth.name')}</th><th>${t('auth.username')}</th><th>${t('admin.colRole')}</th>
+            <thead><tr><th>${t('auth.name')}</th><th>${t('auth.username')}</th><th>${t('email.short')}</th><th>${t('admin.colRole')}</th>
               <th>${t('admin.statGroups')}</th><th>${t('admin.colJoined')}</th><th></th></tr></thead>
             <tbody>${usuarios.map((u) => `<tr data-q="${esc((u.nombre + ' ' + u.username).toLowerCase())}">
               <td><div style="display:flex;align-items:center;gap:.5rem">${avatar(u)} ${esc(u.nombre)}</div></td>
               <td class="user-tag">@${esc(u.username)}</td>
+              <td class="small">${celdaCorreo(u.id)}</td>
               <td>${u.is_admin ? `<span class="pill admin">${t('admin.roleAdmin')}</span>` : t('auth.modeUser')}</td>
               <td>${porUsuario[u.id] || 0}</td>
               <td class="small muted">${fmtDia(u.created_at)}</td>
@@ -1031,6 +1267,14 @@
     $app.innerHTML = loading();
     const { data } = await sb.auth.getSession();
     state.session = data.session;
+    // Llegada desde el enlace de "recuperar contraseña"
+    if (state.session && (vieneDeRecuperacion || state.recuperando)) {
+      history.replaceState(null, '', '#/nueva-password');
+    } else if (errorEnlace && /[#&]error/.test(hashInicial)) {
+      // Enlace caducado o ya usado
+      state.enlaceCaducado = true;
+      history.replaceState(null, '', '#/nueva-password');
+    }
     route();
   })();
 })();

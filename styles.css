@@ -188,6 +188,21 @@ select.lang-select {
 .chat-form { display: flex; gap: .5rem; border-top: 1px solid var(--line); padding-top: .75rem; }
 .chat-form input { flex: 1; }
 
+/* ---------- Correo del usuario ---------- */
+.who-btn { background: none; border: 0; cursor: pointer; color: var(--muted); font-size: .875rem; padding: .4rem .5rem; border-radius: 8px; }
+.who-btn:hover { background: var(--bg); color: var(--text); }
+.email-banner { background: var(--warn-soft); border-top: 1px solid #f3dcc0; font-size: .9rem; }
+.email-banner.missing { background: #fbe7e5; border-top-color: #f0c8c3; color: var(--primary-dark); }
+.email-banner-inner {
+  max-width: 1040px; margin: 0 auto; padding: .55rem 1rem;
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap;
+}
+.email-banner-actions { display: flex; gap: .5rem; }
+input[type=email] {
+  width: 100%; font: inherit; padding: .6rem .75rem;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--text);
+}
+
 /* ---------- Invitaciones ---------- */
 .page-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .inline-form input { flex: 1; min-width: 0; }
