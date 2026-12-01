@@ -35,15 +35,16 @@ salud() {
   return 1
 }
 
+# --yes: en GitHub no hay nadie para confirmar (sin él, la CLI v3 no despliega: "Nothing was changed")
 desplegar() { # $1 = carpeta que contiene supabase/functions/correos
-  npx supabase functions deploy "$FUNCION" --project-ref "$SUPABASE_PROJECT_REF" \
+  npx supabase functions deploy "$FUNCION" --remote="$SUPABASE_PROJECT_REF" --yes \
     --no-verify-jwt --use-api --workdir "$1" 2>&1
 }
 
 # 1. Guardar la versión actual
 HAY_ANTERIOR=0
 mkdir -p "$ANTERIOR/supabase/functions"
-if npx supabase functions download "$FUNCION" --project-ref "$SUPABASE_PROJECT_REF" --use-api \
+if npx supabase functions download "$FUNCION" --remote="$SUPABASE_PROJECT_REF" --yes --use-api \
      --workdir "$ANTERIOR" > /tmp/descarga.log 2>&1 && [ -n "$(ls -A "$ANTERIOR/supabase/functions/$FUNCION" 2>/dev/null)" ]; then
   HAY_ANTERIOR=1
   echo "✅ Versión anterior guardada."
@@ -52,18 +53,43 @@ else
   echo "::warning title=Edge Function::No se pudo guardar la versión anterior (¿primer despliegue?). Si falla, no habrá vuelta atrás automática."
 fi
 
-# 2 + 3. Desplegar la nueva y comprobarla
+# 2. Desplegar la nueva
 echo "Desplegando la Edge Function ${FUNCION}…"
-if SALIDA="$(desplegar "$PWD")" && salud; then
+if SALIDA="$(desplegar "$PWD")"; then DESPLEGADA=1; else DESPLEGADA=0; fi
+echo "$SALIDA"
+
+# 2b. El despliegue NO ha llegado a hacerse: la versión anterior sigue activa → no hay nada que restaurar
+if [ "$DESPLEGADA" = "0" ] && printf '%s' "$SALIDA" | grep -qi 'Nothing was changed'; then
+  MOTIVO="$(printf '%s\n' "$SALIDA" | grep -m2 -iE 'error|required|denied|unauthorized|failed|Nothing was changed')"
+  echo "::error title=Edge Function NO desplegada::No se ha desplegado la versión nueva (no ha cambiado nada en Supabase). ${MOTIVO%%$'\n'*}"
+  {
+    echo "❌ **No se ha desplegado la versión nueva** → en Supabase **no ha cambiado nada**."
+    echo '```'
+    echo "$MOTIVO"
+    echo '```'
+  } >> "$RESUMEN"
+  if salud; then
+    { echo "✅ La versión anterior **sigue activa y responde correctamente** (los correos funcionan)."; echo; } >> "$RESUMEN"
+  else
+    { echo "⚠️ La versión activa **no responde** a la prueba de salud: revísala en *Edge Functions → ${FUNCION} → Logs*."; echo; } >> "$RESUMEN"
+  fi
+  exit 1
+fi
+
+# 3. Desplegada → prueba de salud
+if [ "$DESPLEGADA" = "1" ] && salud; then
   echo "✅ Edge Function desplegada y respondiendo."
   { echo "✅ **Desplegada y comprobada** (responde correctamente; Verify JWT desactivado)."; echo; } >> "$RESUMEN"
   exit 0
 fi
 
-# --- La nueva ha fallado ---
-echo "$SALIDA"
-MOTIVO="$(printf '%s\n' "$SALIDA" | grep -m3 -iE 'error|failed|unauthorized|denied' || true)"
-[ -z "$MOTIVO" ] && MOTIVO="El despliegue terminó, pero la función no responde correctamente (prueba de salud fallida)."
+# --- La nueva ha fallado (no responde, o el despliegue falló a medias) ---
+if [ "$DESPLEGADA" = "1" ]; then
+  MOTIVO="Se ha desplegado, pero NO responde correctamente (prueba de salud fallida). Mira Edge Functions → ${FUNCION} → Logs."
+else
+  MOTIVO="$(printf '%s\n' "$SALIDA" | grep -m3 -iE 'error|failed|unauthorized|denied' || true)"
+  [ -z "$MOTIVO" ] && MOTIVO="El despliegue ha fallado (detalle en el registro de este paso)."
+fi
 echo "::error title=Despliegue de la Edge Function fallido::${MOTIVO%%$'\n'*}"
 {
   echo "❌ **La versión nueva ha fallado.**"
